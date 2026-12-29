@@ -1,0 +1,13 @@
+runtime: java21
+instance_class: F1
+entrypoint: java -Djava.awt.headless=true -Xmx240m -XX:+UseSerialGC -cp app.jar:libs/* org.ggp.webplayer.WebPlayerServer
+automatic_scaling:
+  min_instances: 0
+  max_instances: 3
+handlers:
+  - url: /.*
+    script: auto
+    secure: optional
+env_variables:
+  GGP_MAX_PLAY_CLOCK_SECONDS: "15"
+  GGP_MATCH_TTL_HOURS: "24"

@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout ggp-webplayer
+        uses: actions/checkout@v4
+        with:
+          path: ggp-webplayer
+
+      - name: Checkout ggp-appengine
+        uses: actions/checkout@v4
+        with:
+          repository: ggp-org/ggp-appengine
+          path: ggp-appengine
+
+      - name: Checkout ggp-base
+        uses: actions/checkout@v4
+        with:
+          repository: ggp-org/ggp-base
+          path: ggp-base
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle 8.8
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+
+      - name: Publish headless ggp-base locally
+        run: gradle -p ggp-appengine/tools/ggp-base-publisher -PggpBaseSrcDir="$PWD/ggp-base" publishToMavenLocal
+
+      - name: Publish ggp-cloud-common locally
+        run: gradle -p ggp-appengine publishToMavenLocal
+
+      - name: Test ggp-webplayer
+        run: gradle -p ggp-webplayer test
+
+      - name: Secret scan
+        run: bash ggp-appengine/tools/check-secrets.sh ggp-webplayer
