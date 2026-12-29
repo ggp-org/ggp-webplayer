@@ -168,7 +168,7 @@ class AdaptiveHybridGamerTest {
         BoundedCachedStateMachine second = smCache.getOrCreate(game.getRules());
         assertSame(first, second, "Identical rules should hit BoundedCachedStateMachine.Cache");
 
-        AdaptiveHybridGamer gamer = new AdaptiveHybridGamer(400L, smCache, new MatchSearchMemory());
+        AdaptiveHybridGamer gamer = new AdaptiveHybridGamer(150L, smCache, new MatchSearchMemory());
         Match match = new Match("cap-1", -1, 5, 15, game, null);
         gamer.setMatch(match);
         gamer.setRoleName(GdlPool.getConstant("xplayer"));
@@ -179,7 +179,7 @@ class AdaptiveHybridGamerTest {
         long elapsed = System.currentTimeMillis() - t0;
 
         assertNotNull(move);
-        assertTrue(elapsed < 1500L, "Expected gamer to respect 400ms think cap well below 15s clock, took " + elapsed + "ms");
+        assertTrue(elapsed < 800L, "Expected gamer to respect 150ms think cap well below 15s clock, took " + elapsed + "ms");
     }
 
     @Test
@@ -187,12 +187,12 @@ class AdaptiveHybridGamerTest {
         Game game = Game.createEphemeralGame(Game.preprocessRulesheet(TIC_TAC_TOE));
         BoundedCachedStateMachine.Cache smCache = new BoundedCachedStateMachine.Cache(4, 1024);
 
-        // Run 4 full games (2 as xplayer, 2 as oplayer) with tight 500ms think budget.
+        // Run 4 full games (2 as xplayer, 2 as oplayer) with tight 350ms think budget.
         int hybridTotal = 0;
         int baselineTotal = 0;
         for (int i = 0; i < 4; i++) {
             boolean hybridIsX = (i % 2 == 0);
-            int[] scores = playTwoPlayerMatch(game, smCache, hybridIsX, 500L);
+            int[] scores = playTwoPlayerMatch(game, smCache, hybridIsX, 350L);
             int hybridScore = hybridIsX ? scores[0] : scores[1];
             int baselineScore = hybridIsX ? scores[1] : scores[0];
             hybridTotal += hybridScore;
@@ -209,7 +209,7 @@ class AdaptiveHybridGamerTest {
     void picksHighExpectedValueMoveInSimultaneousGame() throws Exception {
         Game game = Game.createEphemeralGame(Game.preprocessRulesheet(SIMULTANEOUS_DOMINANCE));
         BoundedCachedStateMachine.Cache smCache = new BoundedCachedStateMachine.Cache(4, 512);
-        AdaptiveHybridGamer gamer = new AdaptiveHybridGamer(500L, smCache, new MatchSearchMemory());
+        AdaptiveHybridGamer gamer = new AdaptiveHybridGamer(120L, smCache, new MatchSearchMemory());
 
         Match match = new Match("sim-1", -1, 5, 5, game, null);
         gamer.setMatch(match);

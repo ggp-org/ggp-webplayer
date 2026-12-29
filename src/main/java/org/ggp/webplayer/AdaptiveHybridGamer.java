@@ -646,6 +646,9 @@ public final class AdaptiveHybridGamer extends StateMachineGamer {
                 memory.saveRoot(root);
                 return provenWin;
             }
+            if (root.solved) {
+                break;
+            }
         }
 
         memory.saveRoot(root);
