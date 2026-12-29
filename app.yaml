@@ -10,4 +10,6 @@ handlers:
     secure: optional
 env_variables:
   GGP_MAX_PLAY_CLOCK_SECONDS: "15"
+  GGP_MAX_THINK_MS: "2500"
   GGP_MATCH_TTL_HOURS: "24"
+  GGP_HYBRID_HOSTS: "0.player.ggp.org,2.player.ggp.org"

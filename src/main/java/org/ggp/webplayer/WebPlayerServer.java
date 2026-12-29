@@ -68,9 +68,10 @@ public final class WebPlayerServer {
             return;
         }
         String normalizedHost = WebPlayerService.normalizeHost(resolveHost(ctx));
+        String gamerName = service.gamerNameForHost(normalizedHost);
         ctx.status(200)
             .contentType("text/plain; charset=utf-8")
-            .result("GGP WebPlayer (SampleSearchLightGamer). Send GGP protocol requests via HTTP POST to /. Host: "
+            .result("GGP WebPlayer (" + gamerName + "). Send GGP protocol requests via HTTP POST to /. Host: "
                 + normalizedHost + "\n");
     }
 
@@ -127,10 +128,22 @@ public final class WebPlayerServer {
         WebPlayerConfig config = WebPlayerConfig.fromEnv();
         Datastore datastore = DatastoreClients.createDefault();
         MatchStore store = new DatastoreMatchStore(datastore);
-        WebPlayerService service = new WebPlayerService(store, config.maxPlayClockSeconds(), config.matchTtl());
+        WebPlayerService service = new WebPlayerService(
+            store,
+            config.maxPlayClockSeconds(),
+            config.matchTtl(),
+            config.hybridHosts(),
+            config.maxThinkTimeMs()
+        );
         WebPlayerServer server = new WebPlayerServer(config, service);
-        LOG.info("Starting ggp-webplayer on port {} (maxPlayClockSeconds={}, ttlHours={})",
-            config.port(), config.maxPlayClockSeconds(), config.matchTtl().toHours());
+        LOG.info(
+            "Starting ggp-webplayer on port {} (maxPlayClockSeconds={}, maxThinkTimeMs={}, ttlHours={}, hybridHosts={})",
+            config.port(),
+            config.maxPlayClockSeconds(),
+            config.maxThinkTimeMs(),
+            config.matchTtl().toHours(),
+            config.hybridHosts()
+        );
         server.createApp().start(config.port());
     }
 }

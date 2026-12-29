@@ -165,6 +165,68 @@ class WebPlayerServerTest {
         assertTrue(store.records.containsKey("1.player.ggp.org::shared"));
     }
 
+    @Test
+    void hostBasedRoutingEnablesHybridOnlyOnWebplayer0And2() throws Exception {
+        WebPlayerService service = new WebPlayerService(store, 15, Duration.ofHours(24));
+
+        // Webplayer0 and Webplayer2 -> AdaptiveHybridGamer
+        assertTrue(service.isHybridHost("0.player.ggp.org"));
+        assertTrue(service.isHybridHost("0.player.ggp.org:80"));
+        assertTrue(service.isHybridHost("2.PLAYER.GGP.ORG"));
+        assertEquals("AdaptiveHybridGamer", service.gamerNameForHost("0.player.ggp.org"));
+        assertEquals("AdaptiveHybridGamer", service.gamerNameForHost("2.player.ggp.org"));
+
+        String info0 = service.handleMessage("0.player.ggp.org", "( INFO )");
+        String info2 = service.handleMessage("2.player.ggp.org", "( INFO )");
+        assertTrue(info0.contains("AdaptiveHybrid"), "Expected AdaptiveHybrid on 0.player.ggp.org, got: " + info0);
+        assertTrue(info2.contains("AdaptiveHybrid"), "Expected AdaptiveHybrid on 2.player.ggp.org, got: " + info2);
+
+        // Webplayer1, Webplayer3, and default player.ggp.org -> unmodified SampleSearchLightGamer
+        assertFalse(service.isHybridHost("1.player.ggp.org"));
+        assertFalse(service.isHybridHost("3.player.ggp.org"));
+        assertFalse(service.isHybridHost("player.ggp.org"));
+        assertEquals("SampleSearchLightGamer", service.gamerNameForHost("1.player.ggp.org"));
+        assertEquals("SampleSearchLightGamer", service.gamerNameForHost("3.player.ggp.org"));
+        assertEquals("SampleSearchLightGamer", service.gamerNameForHost("player.ggp.org"));
+
+        String info1 = service.handleMessage("1.player.ggp.org", "( INFO )");
+        String info3 = service.handleMessage("3.player.ggp.org", "( INFO )");
+        String infoDefault = service.handleMessage("player.ggp.org", "( INFO )");
+        assertTrue(info1.contains("SampleSearchLight"), "Expected SampleSearchLight on 1.player.ggp.org, got: " + info1);
+        assertTrue(info3.contains("SampleSearchLight"), "Expected SampleSearchLight on 3.player.ggp.org, got: " + info3);
+        assertTrue(infoDefault.contains("SampleSearchLight"), "Expected SampleSearchLight on player.ggp.org, got: " + infoDefault);
+        assertEquals(0, store.loadCount.get());
+        assertEquals(0, store.saveCount.get());
+
+        // Full match lifecycle on 0.player.ggp.org (hybrid)
+        assertEquals("ready", service.handleMessage("0.player.ggp.org", "( START h1 hero " + MINIMAL_GAME + " 5 10 )"));
+        String move0 = service.handleMessage("0.player.ggp.org", "( PLAY h1 NIL )").trim();
+        assertEquals("advance", move0);
+        assertEquals("done", service.handleMessage("0.player.ggp.org", "( STOP h1 ( advance ) )"));
+        assertFalse(store.records.containsKey("0.player.ggp.org::h1"));
+
+        // Verify GET / reports per-host gamer name over real HTTP Host header
+        String get0Body = rawHttpGet("/", "0.player.ggp.org");
+        String get1Body = rawHttpGet("/", "1.player.ggp.org");
+        assertTrue(get0Body.contains("AdaptiveHybridGamer"), "Expected AdaptiveHybridGamer on GET 0.player.ggp.org: " + get0Body);
+        assertTrue(get1Body.contains("SampleSearchLightGamer"), "Expected SampleSearchLightGamer on GET 1.player.ggp.org: " + get1Body);
+
+        assertEquals(
+            java.util.Set.of("0.player.ggp.org", "2.player.ggp.org"),
+            WebPlayerConfig.parseHostSet(" 0.player.ggp.org:80 , 2.PLAYER.GGP.ORG ")
+        );
+        assertTrue(WebPlayerConfig.parseHostSet("").isEmpty());
+    }
+
+    private String rawHttpGet(String path, String hostHeader) throws Exception {
+        try (java.net.Socket socket = new java.net.Socket("127.0.0.1", app.port())) {
+            String req = "GET " + path + " HTTP/1.1\r\nHost: " + hostHeader + "\r\nConnection: close\r\n\r\n";
+            socket.getOutputStream().write(req.getBytes(StandardCharsets.UTF_8));
+            socket.getOutputStream().flush();
+            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
     private HttpResponse<String> post(String body) throws Exception {
         HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/"))
             .header("Content-Type", "text/plain")
