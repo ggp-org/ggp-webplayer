@@ -1,0 +1,175 @@
+package org.ggp.webplayer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import external.JSON.JSONObject;
+import io.javalin.Javalin;
+import java.io.ByteArrayInputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class WebPlayerServerTest {
+    // Minimal 1-role, 1-step game for fast deterministic unit tests
+    private static final String MINIMAL_GAME = """
+        (
+          (role hero)
+          (init (step 0))
+          (legal hero advance)
+          (legal hero wait)
+          (<= (next (step 1)) (does hero advance))
+          (<= (next (step 0)) (does hero wait))
+          (<= terminal (true (step 1)))
+          (<= (goal hero 100) (true (step 1)))
+          (<= (goal hero 0) (true (step 0)))
+        )
+        """;
+
+    private CountingInMemoryStore store;
+    private Javalin app;
+    private String baseUrl;
+    private HttpClient client;
+
+    private static final class CountingInMemoryStore implements MatchStore {
+        private final Map<String, OngoingMatchRecord> records = new ConcurrentHashMap<>();
+        final AtomicInteger loadCount = new AtomicInteger();
+        final AtomicInteger saveCount = new AtomicInteger();
+        final AtomicInteger deleteCount = new AtomicInteger();
+
+        @Override
+        public Optional<OngoingMatchRecord> load(String key) {
+            loadCount.incrementAndGet();
+            return Optional.ofNullable(records.get(key));
+        }
+
+        @Override
+        public void save(OngoingMatchRecord record) {
+            saveCount.incrementAndGet();
+            records.put(record.key(), record);
+        }
+
+        @Override
+        public void delete(String key) {
+            deleteCount.incrementAndGet();
+            records.remove(key);
+        }
+    }
+
+    @BeforeEach
+    void setUp() {
+        store = new CountingInMemoryStore();
+        WebPlayerConfig config = new WebPlayerConfig(
+            0,
+            15,
+            Duration.ofHours(24),
+            1000,
+            1,
+            2L * 1024L * 1024L
+        );
+        WebPlayerService service = new WebPlayerService(store, config.maxPlayClockSeconds(), config.matchTtl());
+        app = new WebPlayerServer(config, service).createApp().start(0);
+        baseUrl = "http://127.0.0.1:" + app.port();
+        client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (app != null) {
+            app.stop();
+        }
+    }
+
+    @Test
+    void healthReturnsOkAndFixedCorsHeader() throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/health")).GET().build();
+        HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, resp.statusCode());
+        assertTrue(resp.body().contains("\"service\":\"ggp-webplayer\""));
+        assertEquals("86400", resp.headers().firstValue("Access-Control-Max-Age").orElse(""));
+    }
+
+    @Test
+    void infoRequestSkipsDatastoreAndWorksWithChunkedBody() throws Exception {
+        byte[] payload = "( INFO )".getBytes(StandardCharsets.UTF_8);
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/"))
+            .header("Content-Type", "text/plain")
+            .POST(HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(payload)))
+            .build();
+        HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, resp.statusCode());
+        assertTrue(resp.body().contains("SampleSearchLight"));
+        assertTrue(resp.body().contains("available"));
+        assertEquals(0, store.loadCount.get());
+        assertEquals(0, store.saveCount.get());
+    }
+
+    @Test
+    void startClampsPlayClockPlayMovesAndStopDeletes() throws Exception {
+        String startMsg = "( START m1 hero " + MINIMAL_GAME + " 5 999 )";
+        HttpResponse<String> startResp = post(startMsg);
+        assertEquals(200, startResp.statusCode());
+        assertEquals("ready", startResp.body().trim());
+
+        String key = "127.0.0.1::m1";
+        Optional<OngoingMatchRecord> saved = store.load(key);
+        assertTrue(saved.isPresent());
+        JSONObject storedMatch = new JSONObject(saved.get().matchJson());
+        assertEquals(15, storedMatch.getInt("playClock"));
+
+        HttpResponse<String> playResp = post("( PLAY m1 NIL )");
+        assertEquals(200, playResp.statusCode());
+        String move = playResp.body().trim();
+        assertTrue(move.equals("advance") || move.equals("wait"), "Unexpected move: " + move);
+
+        HttpResponse<String> stopResp = post("( STOP m1 ( advance ) )");
+        assertEquals(200, stopResp.statusCode());
+        assertEquals("done", stopResp.body().trim());
+        assertFalse(store.records.containsKey(key));
+    }
+
+    @Test
+    void abortDeletesOngoingMatch() throws Exception {
+        String startMsg = "( START m2 hero " + MINIMAL_GAME + " 5 10 )";
+        assertEquals("ready", post(startMsg).body().trim());
+        String key = "127.0.0.1::m2";
+        assertTrue(store.records.containsKey(key));
+
+        HttpResponse<String> abortResp = post("( ABORT m2 )");
+        assertEquals(200, abortResp.statusCode());
+        assertEquals("aborted", abortResp.body().trim());
+        assertFalse(store.records.containsKey(key));
+    }
+
+    @Test
+    void multiHostIsolationByNormalizedHost() {
+        WebPlayerService service = new WebPlayerService(store, 15, Duration.ofHours(24));
+        assertEquals("ready", service.handleMessage("0.player.ggp.org:80", "( START shared hero " + MINIMAL_GAME + " 5 10 )"));
+        assertEquals("ready", service.handleMessage("1.player.ggp.org", "( START shared hero " + MINIMAL_GAME + " 5 10 )"));
+        assertTrue(store.records.containsKey("0.player.ggp.org::shared"));
+        assertTrue(store.records.containsKey("1.player.ggp.org::shared"));
+
+        assertEquals("aborted", service.handleMessage("0.player.ggp.org", "( ABORT shared )"));
+        assertFalse(store.records.containsKey("0.player.ggp.org::shared"));
+        assertTrue(store.records.containsKey("1.player.ggp.org::shared"));
+    }
+
+    private HttpResponse<String> post(String body) throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/"))
+            .header("Content-Type", "text/plain")
+            .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+            .build();
+        return client.send(req, HttpResponse.BodyHandlers.ofString());
+    }
+}
