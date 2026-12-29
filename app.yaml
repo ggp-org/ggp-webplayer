@@ -1,9 +1,10 @@
 runtime: java21
 instance_class: F1
-entrypoint: java -Djava.awt.headless=true -Xmx240m -XX:+UseSerialGC -cp app.jar:libs/* org.ggp.webplayer.WebPlayerServer
+entrypoint: java -Djava.awt.headless=true -Xmx160m -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=24m -XX:+UseSerialGC -cp app.jar:libs/* org.ggp.webplayer.WebPlayerServer
 automatic_scaling:
   min_instances: 0
   max_instances: 3
+  max_concurrent_requests: 2
 handlers:
   - url: /.*
     script: auto
