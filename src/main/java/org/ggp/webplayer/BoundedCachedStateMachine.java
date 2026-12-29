@@ -41,8 +41,11 @@ final class BoundedCachedStateMachine extends StateMachine {
     }
 
     BoundedCachedStateMachine(List<Gdl> description, int maxCachedStates) {
-        this.backing = new ProverStateMachine();
-        this.backing.initialize(description);
+        this(createInitializedProver(description), maxCachedStates);
+    }
+
+    BoundedCachedStateMachine(ProverStateMachine initializedBacking, int maxCachedStates) {
+        this.backing = initializedBacking;
         // Pre-populate roleIndices before concurrent reads.
         this.backing.getRoleIndices();
         this.cache = Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, true) {
@@ -51,6 +54,12 @@ final class BoundedCachedStateMachine extends StateMachine {
                 return size() > maxCachedStates;
             }
         });
+    }
+
+    private static ProverStateMachine createInitializedProver(List<Gdl> description) {
+        ProverStateMachine prover = new ProverStateMachine();
+        prover.initialize(description);
+        return prover;
     }
 
     private StateEntry getOrCreateEntry(MachineState state) {

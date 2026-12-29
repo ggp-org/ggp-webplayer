@@ -23,10 +23,12 @@ import org.slf4j.LoggerFactory;
 /**
  * Stateless GGP protocol handler backed by {@code MatchStore}.
  * <p>
- * Routes configured hosts (by default {@code 0.player.ggp.org} and {@code 2.player.ggp.org})
- * to {@link AdaptiveHybridGamer} with bounded instance-local state-machine and search caching,
- * while keeping all other hosts (including {@code 1.player.ggp.org} and {@code 3.player.ggp.org})
- * on unmodified {@link SampleSearchLightGamer} for side-by-side comparison.
+ * Supports 3-way A/B routing across subdomains:
+ * <ul>
+ *   <li>{@code proteusHosts} (default {@code 3.player.ggp.org}): {@link ProteusGamer} with isolated caches.</li>
+ *   <li>{@code hybridHosts} (default {@code 0.player.ggp.org}, {@code 2.player.ggp.org}): {@link AdaptiveHybridGamer}.</li>
+ *   <li>All other hosts (including {@code 1.player.ggp.org} and {@code player.ggp.org}): unmodified {@link SampleSearchLightGamer}.</li>
+ * </ul>
  */
 public final class WebPlayerService {
     private static final Logger LOG = LoggerFactory.getLogger(WebPlayerService.class);
@@ -38,9 +40,12 @@ public final class WebPlayerService {
     private final int maxPlayClockSeconds;
     private final Duration matchTtl;
     private final Set<String> hybridHosts;
+    private final Set<String> proteusHosts;
     private final long maxThinkTimeMs;
     private final BoundedCachedStateMachine.Cache stateMachineCache;
     private final MatchSearchMemory.Cache matchSearchCache;
+    private final ProteusGameProfile.Cache proteusProfileCache;
+    private final ProteusMatchMemory.Cache proteusMatchCache;
 
     public WebPlayerService(MatchStore store, int maxPlayClockSeconds, Duration matchTtl) {
         this(
@@ -48,6 +53,7 @@ public final class WebPlayerService {
             maxPlayClockSeconds,
             matchTtl,
             WebPlayerConfig.DEFAULT_HYBRID_HOSTS,
+            WebPlayerConfig.DEFAULT_PROTEUS_HOSTS,
             WebPlayerConfig.DEFAULT_MAX_THINK_TIME_MS
         );
     }
@@ -59,23 +65,48 @@ public final class WebPlayerService {
         Set<String> hybridHosts,
         long maxThinkTimeMs
     ) {
+        this(store, maxPlayClockSeconds, matchTtl, hybridHosts, Set.of(), maxThinkTimeMs);
+    }
+
+    public WebPlayerService(
+        MatchStore store,
+        int maxPlayClockSeconds,
+        Duration matchTtl,
+        Set<String> hybridHosts,
+        Set<String> proteusHosts,
+        long maxThinkTimeMs
+    ) {
         this.store = store;
         this.maxPlayClockSeconds = maxPlayClockSeconds;
         this.matchTtl = matchTtl;
         this.hybridHosts = hybridHosts == null ? Set.of() : Set.copyOf(hybridHosts);
+        this.proteusHosts = proteusHosts == null ? Set.of() : Set.copyOf(proteusHosts);
         this.maxThinkTimeMs = maxThinkTimeMs;
         this.stateMachineCache = new BoundedCachedStateMachine.Cache(
             MAX_CACHED_GAMES,
             BoundedCachedStateMachine.DEFAULT_MAX_CACHED_STATES
         );
         this.matchSearchCache = new MatchSearchMemory.Cache(MAX_CACHED_MATCH_MEMORIES);
+        this.proteusProfileCache = new ProteusGameProfile.Cache(
+            ProteusGameProfile.DEFAULT_MAX_CACHED_GAMES,
+            ProteusGameProfile.DEFAULT_MAX_CACHED_STATES
+        );
+        this.proteusMatchCache = new ProteusMatchMemory.Cache(MAX_CACHED_MATCH_MEMORIES);
+    }
+
+    public boolean isProteusHost(String rawHost) {
+        return proteusHosts.contains(normalizeHost(rawHost));
     }
 
     public boolean isHybridHost(String rawHost) {
-        return hybridHosts.contains(normalizeHost(rawHost));
+        String host = normalizeHost(rawHost);
+        return !proteusHosts.contains(host) && hybridHosts.contains(host);
     }
 
     public String gamerNameForHost(String rawHost) {
+        if (isProteusHost(rawHost)) {
+            return "ProteusGamer";
+        }
         return isHybridHost(rawHost) ? "AdaptiveHybridGamer" : "SampleSearchLightGamer";
     }
 
@@ -86,10 +117,16 @@ public final class WebPlayerService {
             return "ERROR: Empty request";
         }
 
-        boolean useHybrid = hybridHosts.contains(host);
-        StateMachineGamer gamer = useHybrid
-            ? new AdaptiveHybridGamer(maxThinkTimeMs, stateMachineCache, null)
-            : new SampleSearchLightGamer();
+        boolean useProteus = proteusHosts.contains(host);
+        boolean useHybrid = !useProteus && hybridHosts.contains(host);
+        StateMachineGamer gamer;
+        if (useProteus) {
+            gamer = new ProteusGamer(maxThinkTimeMs, proteusProfileCache, null);
+        } else if (useHybrid) {
+            gamer = new AdaptiveHybridGamer(maxThinkTimeMs, stateMachineCache, null);
+        } else {
+            gamer = new SampleSearchLightGamer();
+        }
 
         try {
             Request request = new RequestFactory().create(gamer, message);
@@ -100,7 +137,9 @@ public final class WebPlayerService {
             }
 
             String storeKey = host + "::" + rawMatchId;
-            if (useHybrid) {
+            if (useProteus) {
+                ((ProteusGamer) gamer).attachMemory(proteusMatchCache.getOrCreate(storeKey));
+            } else if (useHybrid) {
                 ((AdaptiveHybridGamer) gamer).attachMemory(matchSearchCache.getOrCreate(storeKey));
             }
 
@@ -133,7 +172,9 @@ public final class WebPlayerService {
 
             if (gamer.getMatch() == null && (request instanceof StopRequest || request instanceof AbortRequest)) {
                 store.delete(storeKey);
-                if (useHybrid) {
+                if (useProteus) {
+                    proteusMatchCache.remove(storeKey);
+                } else if (useHybrid) {
                     matchSearchCache.remove(storeKey);
                 }
                 return out;

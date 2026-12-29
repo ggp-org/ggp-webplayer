@@ -133,16 +133,18 @@ public final class WebPlayerServer {
             config.maxPlayClockSeconds(),
             config.matchTtl(),
             config.hybridHosts(),
+            config.proteusHosts(),
             config.maxThinkTimeMs()
         );
         WebPlayerServer server = new WebPlayerServer(config, service);
         LOG.info(
-            "Starting ggp-webplayer on port {} (maxPlayClockSeconds={}, maxThinkTimeMs={}, ttlHours={}, hybridHosts={})",
+            "Starting ggp-webplayer on port {} (maxPlayClockSeconds={}, maxThinkTimeMs={}, ttlHours={}, hybridHosts={}, proteusHosts={})",
             config.port(),
             config.maxPlayClockSeconds(),
             config.maxThinkTimeMs(),
             config.matchTtl().toHours(),
-            config.hybridHosts()
+            config.hybridHosts(),
+            config.proteusHosts()
         );
         server.createApp().start(config.port());
     }

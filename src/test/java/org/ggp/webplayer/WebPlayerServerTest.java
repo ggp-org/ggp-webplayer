@@ -166,13 +166,15 @@ class WebPlayerServerTest {
     }
 
     @Test
-    void hostBasedRoutingEnablesHybridOnlyOnWebplayer0And2() throws Exception {
+    void hostBasedRoutingEnablesHybridOn0And2AndProteusOn3() throws Exception {
         WebPlayerService service = new WebPlayerService(store, 15, Duration.ofHours(24));
 
         // Webplayer0 and Webplayer2 -> AdaptiveHybridGamer
         assertTrue(service.isHybridHost("0.player.ggp.org"));
         assertTrue(service.isHybridHost("0.player.ggp.org:80"));
         assertTrue(service.isHybridHost("2.PLAYER.GGP.ORG"));
+        assertFalse(service.isProteusHost("0.player.ggp.org"));
+        assertFalse(service.isProteusHost("2.player.ggp.org"));
         assertEquals("AdaptiveHybridGamer", service.gamerNameForHost("0.player.ggp.org"));
         assertEquals("AdaptiveHybridGamer", service.gamerNameForHost("2.player.ggp.org"));
 
@@ -181,19 +183,26 @@ class WebPlayerServerTest {
         assertTrue(info0.contains("AdaptiveHybrid"), "Expected AdaptiveHybrid on 0.player.ggp.org, got: " + info0);
         assertTrue(info2.contains("AdaptiveHybrid"), "Expected AdaptiveHybrid on 2.player.ggp.org, got: " + info2);
 
-        // Webplayer1, Webplayer3, and default player.ggp.org -> unmodified SampleSearchLightGamer
-        assertFalse(service.isHybridHost("1.player.ggp.org"));
+        // Webplayer3 -> ProteusGamer
+        assertTrue(service.isProteusHost("3.player.ggp.org"));
+        assertTrue(service.isProteusHost("3.PLAYER.GGP.ORG:80"));
         assertFalse(service.isHybridHost("3.player.ggp.org"));
+        assertEquals("ProteusGamer", service.gamerNameForHost("3.player.ggp.org"));
+
+        String info3 = service.handleMessage("3.player.ggp.org", "( INFO )");
+        assertTrue(info3.contains("Proteus"), "Expected Proteus on 3.player.ggp.org, got: " + info3);
+
+        // Webplayer1 and default player.ggp.org -> unmodified SampleSearchLightGamer
+        assertFalse(service.isHybridHost("1.player.ggp.org"));
+        assertFalse(service.isProteusHost("1.player.ggp.org"));
         assertFalse(service.isHybridHost("player.ggp.org"));
+        assertFalse(service.isProteusHost("player.ggp.org"));
         assertEquals("SampleSearchLightGamer", service.gamerNameForHost("1.player.ggp.org"));
-        assertEquals("SampleSearchLightGamer", service.gamerNameForHost("3.player.ggp.org"));
         assertEquals("SampleSearchLightGamer", service.gamerNameForHost("player.ggp.org"));
 
         String info1 = service.handleMessage("1.player.ggp.org", "( INFO )");
-        String info3 = service.handleMessage("3.player.ggp.org", "( INFO )");
         String infoDefault = service.handleMessage("player.ggp.org", "( INFO )");
         assertTrue(info1.contains("SampleSearchLight"), "Expected SampleSearchLight on 1.player.ggp.org, got: " + info1);
-        assertTrue(info3.contains("SampleSearchLight"), "Expected SampleSearchLight on 3.player.ggp.org, got: " + info3);
         assertTrue(infoDefault.contains("SampleSearchLight"), "Expected SampleSearchLight on player.ggp.org, got: " + infoDefault);
         assertEquals(0, store.loadCount.get());
         assertEquals(0, store.saveCount.get());
@@ -205,11 +214,20 @@ class WebPlayerServerTest {
         assertEquals("done", service.handleMessage("0.player.ggp.org", "( STOP h1 ( advance ) )"));
         assertFalse(store.records.containsKey("0.player.ggp.org::h1"));
 
+        // Full match lifecycle on 3.player.ggp.org (Proteus)
+        assertEquals("ready", service.handleMessage("3.player.ggp.org", "( START p1 hero " + MINIMAL_GAME + " 5 10 )"));
+        String move3 = service.handleMessage("3.player.ggp.org", "( PLAY p1 NIL )").trim();
+        assertEquals("advance", move3);
+        assertEquals("done", service.handleMessage("3.player.ggp.org", "( STOP p1 ( advance ) )"));
+        assertFalse(store.records.containsKey("3.player.ggp.org::p1"));
+
         // Verify GET / reports per-host gamer name over real HTTP Host header
         String get0Body = rawHttpGet("/", "0.player.ggp.org");
         String get1Body = rawHttpGet("/", "1.player.ggp.org");
+        String get3Body = rawHttpGet("/", "3.player.ggp.org");
         assertTrue(get0Body.contains("AdaptiveHybridGamer"), "Expected AdaptiveHybridGamer on GET 0.player.ggp.org: " + get0Body);
         assertTrue(get1Body.contains("SampleSearchLightGamer"), "Expected SampleSearchLightGamer on GET 1.player.ggp.org: " + get1Body);
+        assertTrue(get3Body.contains("ProteusGamer"), "Expected ProteusGamer on GET 3.player.ggp.org: " + get3Body);
 
         assertEquals(
             java.util.Set.of("0.player.ggp.org", "2.player.ggp.org"),

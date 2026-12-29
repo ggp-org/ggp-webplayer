@@ -13,3 +13,4 @@ env_variables:
   GGP_MAX_THINK_MS: "2500"
   GGP_MATCH_TTL_HOURS: "24"
   GGP_HYBRID_HOSTS: "0.player.ggp.org,2.player.ggp.org"
+  GGP_PROTEUS_HOSTS: "3.player.ggp.org"
