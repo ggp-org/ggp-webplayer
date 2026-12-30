@@ -112,6 +112,15 @@ class WebPlayerServerTest {
         assertEquals(200, resp.statusCode());
         assertTrue(resp.body().contains("\"service\":\"ggp-webplayer\""));
         assertEquals("86400", resp.headers().firstValue("Access-Control-Max-Age").orElse(""));
+        assertEquals("noindex, nofollow", resp.headers().firstValue("X-Robots-Tag").orElse(""));
+
+        HttpResponse<String> robots = client.send(
+            HttpRequest.newBuilder(URI.create(baseUrl + "/robots.txt")).GET().build(),
+            HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, robots.statusCode());
+        assertTrue(robots.body().contains("Disallow: /"));
+        assertEquals("noindex, nofollow", robots.headers().firstValue("X-Robots-Tag").orElse(""));
     }
 
     @Test

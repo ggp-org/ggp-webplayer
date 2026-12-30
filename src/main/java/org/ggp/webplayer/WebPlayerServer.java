@@ -46,6 +46,12 @@ public final class WebPlayerServer {
                 .result("{\"status\":\"ok\",\"service\":\"ggp-webplayer\"}");
         });
 
+        app.get("/robots.txt", ctx -> {
+            applyDefaultHeaders(ctx);
+            ctx.contentType("text/plain; charset=utf-8")
+                .result("User-agent: *\nDisallow: /\n");
+        });
+
         app.get("/", this::handleGetInfo);
         app.get("/*", this::handleGetInfo);
 
@@ -116,6 +122,7 @@ public final class WebPlayerServer {
     private static void applyDefaultHeaders(Context ctx) {
         applyHeaders(ctx, SecurityHeaders.apiDefaults());
         applyHeaders(ctx, SecurityHeaders.publicCorsHeaders());
+        ctx.header("X-Robots-Tag", "noindex, nofollow");
     }
 
     private static void applyHeaders(Context ctx, Map<String, String> headers) {
