@@ -121,7 +121,10 @@ public final class AdaptiveHybridGamer extends StateMachineGamer {
 
     private long computeDeadline(long startMs, long timeoutMs) {
         long remaining = timeoutMs - startMs;
-        long safetyMargin = remaining <= 2000L ? Math.max(150L, remaining / 4L) : 1000L;
+        if (remaining <= 200L) {
+            return startMs;
+        }
+        long safetyMargin = remaining <= 2400L ? Math.max(200L, remaining / 4L) : 1200L;
         long protocolDeadline = timeoutMs - safetyMargin;
         long budgetDeadline = startMs + maxThinkTimeMs;
         return Math.min(protocolDeadline, budgetDeadline);
@@ -404,7 +407,7 @@ public final class AdaptiveHybridGamer extends StateMachineGamer {
         MachineState prev = prevState;
         int depth = 0;
         while (!sm.isTerminal(curr) && depth < MAX_ROLLOUT_DEPTH) {
-            if ((depth & 7) == 7 && System.currentTimeMillis() >= deadlineMs) {
+            if (System.currentTimeMillis() >= deadlineMs) {
                 break;
             }
             List<Move> legals = sm.getLegalMoves(curr, myRole);
@@ -936,6 +939,9 @@ public final class AdaptiveHybridGamer extends StateMachineGamer {
         Move bestMove = activeMoves.get(0);
 
         for (Move m : activeMoves) {
+            if (System.currentTimeMillis() >= deadlineMs) {
+                return Double.NaN;
+            }
             List<Move> joint = maximizing
                 ? makeTwoPlayerJoint(myRoleIdx, m, passiveMove)
                 : makeTwoPlayerJoint(myRoleIdx, passiveMove, m);
@@ -1240,7 +1246,7 @@ public final class AdaptiveHybridGamer extends StateMachineGamer {
         int depth = 0;
 
         while (!sm.isTerminal(curr) && depth < MAX_ROLLOUT_DEPTH) {
-            if ((depth & 7) == 7 && System.currentTimeMillis() >= deadlineMs) {
+            if (System.currentTimeMillis() >= deadlineMs) {
                 break;
             }
             List<Move> joint = new ArrayList<>(numRoles);

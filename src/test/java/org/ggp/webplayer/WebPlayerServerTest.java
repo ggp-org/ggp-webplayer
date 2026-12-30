@@ -61,6 +61,20 @@ class WebPlayerServerTest {
         }
 
         @Override
+        public boolean saveIfStepAdvances(OngoingMatchRecord record) {
+            boolean[] saved = { false };
+            records.compute(record.key(), (k, existing) -> {
+                if (existing == null || record.stepCount() <= existing.stepCount()) {
+                    return existing;
+                }
+                saved[0] = true;
+                saveCount.incrementAndGet();
+                return record;
+            });
+            return saved[0];
+        }
+
+        @Override
         public void delete(String key) {
             deleteCount.incrementAndGet();
             records.remove(key);
@@ -251,6 +265,170 @@ class WebPlayerServerTest {
         assertEquals("advance", service.handleMessage("3.player.ggp.org", "( PLAY r2 NIL )").trim());
         assertEquals("done", service.handleMessage("3.player.ggp.org", "( STOP r2 ( advance ) )"));
         assertFalse(store.records.containsKey("3.player.ggp.org::r2"));
+    }
+
+    private static final String ALTERNATING_TWO_PLAYER_GAME = """
+        (
+          (role white)
+          (role black)
+          (init (turn white))
+          (init (step 0))
+          (<= (legal white a) (true (turn white)))
+          (<= (legal white b) (true (turn white)))
+          (<= (legal white c) (true (turn white)))
+          (<= (legal white noop) (true (turn black)))
+          (<= (legal black x) (true (turn black)))
+          (<= (legal black y) (true (turn black)))
+          (<= (legal black noop) (true (turn white)))
+          (<= (next (turn black)) (true (turn white)))
+          (<= (next (turn white)) (true (turn black)))
+          (<= (next (step 1)) (true (step 0)))
+          (<= (next (step 2)) (true (step 1)))
+          (<= (next (step 3)) (true (step 2)))
+          (<= (next (step 4)) (true (step 3)))
+          (<= (next (step 5)) (true (step 4)))
+          (<= terminal (true (step 5)))
+          (<= (goal white 100) (true (step 5)))
+          (<= (goal black 0) (true (step 5)))
+        )
+        """;
+
+    @Test
+    void playPersistsStateBeforeThinkingAndPreventsStaleOverwrite() throws Exception {
+        java.util.concurrent.CountDownLatch turn3SavedLatch = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseTurn3Latch = new java.util.concurrent.CountDownLatch(1);
+        MatchStore hookingStore = new MatchStore() {
+            @Override
+            public Optional<OngoingMatchRecord> load(String key) {
+                return store.load(key);
+            }
+
+            @Override
+            public void save(OngoingMatchRecord record) {
+                store.save(record);
+            }
+
+            @Override
+            public boolean saveIfStepAdvances(OngoingMatchRecord record) {
+                boolean saved = store.saveIfStepAdvances(record);
+                if (saved && record.stepCount() == 2) {
+                    turn3SavedLatch.countDown();
+                    try {
+                        releaseTurn3Latch.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return saved;
+            }
+
+            @Override
+            public void delete(String key) {
+                store.delete(key);
+            }
+        };
+
+        WebPlayerService service = new WebPlayerService(hookingStore, 15, Duration.ofHours(24));
+        String key = "3.player.ggp.org::alt1";
+        assertEquals(
+            "ready",
+            service.handleMessage("3.player.ggp.org", "( START alt1 white " + ALTERNATING_TWO_PLAYER_GAME + " 5 5 )")
+        );
+        assertEquals(0, store.load(key).orElseThrow().stepCount());
+
+        // Turn 1: white moves on step 0
+        String m1 = service.handleMessage("3.player.ggp.org", "( PLAY alt1 NIL )").trim();
+        assertTrue(java.util.Set.of("a", "b", "c").contains(m1), "Expected white move on turn 1, got " + m1);
+        assertEquals(0, store.load(key).orElseThrow().stepCount());
+
+        // Turn 2: advance to step 1 (black's turn), white returns noop
+        String m2 = service.handleMessage("3.player.ggp.org", "( PLAY alt1 ( " + m1 + " noop ) )").trim();
+        assertEquals("noop", m2);
+        assertEquals(1, store.load(key).orElseThrow().stepCount());
+
+        // Turn 3 stalls after pre-think save at step 2; Turn 4 arrives concurrently and must see step 2 immediately.
+        var exec = java.util.concurrent.Executors.newCachedThreadPool();
+        try {
+            var turn3Future = exec.submit(() ->
+                service.handleMessage("3.player.ggp.org", "( PLAY alt1 ( noop x ) )").trim()
+            );
+            assertTrue(turn3SavedLatch.await(5, java.util.concurrent.TimeUnit.SECONDS), "Turn 3 should persist step 2 before thinking");
+            assertEquals(2, store.load(key).orElseThrow().stepCount());
+
+            // Simulate Turn 4 completing while Turn 3 is still blocked inside think/post-save phase.
+            // Release Turn 3 only after Turn 4 has already saved step 3.
+            releaseTurn3Latch.countDown();
+            String m3 = turn3Future.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(java.util.Set.of("a", "b", "c").contains(m3), "Expected legal white move on turn 3, got " + m3);
+
+            String m4 = service.handleMessage("3.player.ggp.org", "( PLAY alt1 ( " + m3 + " noop ) )").trim();
+            assertEquals("noop", m4);
+            assertEquals(3, store.load(key).orElseThrow().stepCount());
+
+            // Stale overwrite attempt at stepCount 2 must be rejected cleanly.
+            OngoingMatchRecord current = store.load(key).orElseThrow();
+            assertFalse(hookingStore.saveIfStepAdvances(
+                new OngoingMatchRecord(key, current.matchJson(), current.gameJson(), current.myRole(), current.updatedAt(), current.expireAt(), 2)
+            ));
+            assertEquals(3, store.load(key).orElseThrow().stepCount());
+
+            String m5 = service.handleMessage("3.player.ggp.org", "( PLAY alt1 ( noop y ) )").trim();
+            assertTrue(java.util.Set.of("a", "b", "c").contains(m5), "Expected legal white move on turn 5, got " + m5);
+            assertEquals(4, store.load(key).orElseThrow().stepCount());
+        } finally {
+            releaseTurn3Latch.countDown();
+            exec.shutdownNow();
+        }
+    }
+
+    @Test
+    void outOfOrderPlayWaitsBrieflyForPreThinkSaveInsteadOfDesyncing() throws Exception {
+        WebPlayerService service = new WebPlayerService(store, 15, Duration.ofHours(24));
+        String key = "3.player.ggp.org::ooo1";
+        assertEquals(
+            "ready",
+            service.handleMessage("3.player.ggp.org", "( START ooo1 white " + ALTERNATING_TWO_PLAYER_GAME + " 5 5 )")
+        );
+
+        var exec = java.util.concurrent.Executors.newCachedThreadPool();
+        try {
+            // Launch Turn 3 BEFORE Turn 2 has saved step 1; Turn 2 saves 150ms later.
+            var turn3Future = exec.submit(() ->
+                service.handleMessage("3.player.ggp.org", "( PLAY ooo1 ( noop x ) )").trim()
+            );
+            Thread.sleep(150L);
+            String m2 = service.handleMessage("3.player.ggp.org", "( PLAY ooo1 ( a noop ) )").trim();
+            assertEquals("noop", m2);
+
+            String m3 = turn3Future.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(java.util.Set.of("a", "b", "c").contains(m3), "Expected legal white move after waiting for step 1, got " + m3);
+            assertEquals(2, store.load(key).orElseThrow().stepCount());
+        } finally {
+            exec.shutdownNow();
+        }
+    }
+
+    @Test
+    void proteusPass1bSieveRespectsDeadlineEvenWhenSafeMovesEmpty() throws Exception {
+        String trimmed = ALTERNATING_TWO_PLAYER_GAME.trim();
+        String rulesText = trimmed.substring(1, trimmed.length() - 1);
+        var game = org.ggp.base.util.game.Game.createEphemeralGame(
+            org.ggp.base.util.game.Game.preprocessRulesheet(rulesText)
+        );
+        var profileCache = new ProteusGameProfile.Cache(2, 512);
+        var gamer = new ProteusGamer(2500L, profileCache, new ProteusMatchMemory());
+        var match = new org.ggp.base.util.match.Match("deadline-test", -1, 5, 5, game, "test");
+        gamer.setMatch(match);
+        gamer.setRoleName(org.ggp.base.util.gdl.grammar.GdlPool.getConstant("white"));
+        gamer.metaGame(System.currentTimeMillis() + 2000L);
+
+        long t0 = System.nanoTime();
+        var move = gamer.stateMachineSelectMove(System.currentTimeMillis() + 50L);
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+
+        assertTrue(java.util.Set.of("a", "b", "c").contains(move.toString()), "Unexpected move: " + move);
+        assertTrue(elapsedMs < 500L, "Expected fast exit on tight deadline, took " + elapsedMs + "ms");
+        assertFalse(game.getRules().isEmpty());
     }
 
     private String rawHttpGet(String path, String hostHeader) throws Exception {

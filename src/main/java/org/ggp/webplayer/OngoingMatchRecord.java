@@ -11,5 +11,17 @@ public record OngoingMatchRecord(
     String gameJson,
     String myRole,
     Instant updatedAt,
-    Instant expireAt
-) {}
+    Instant expireAt,
+    int stepCount
+) {
+    public OngoingMatchRecord(
+        String key,
+        String matchJson,
+        String gameJson,
+        String myRole,
+        Instant updatedAt,
+        Instant expireAt
+    ) {
+        this(key, matchJson, gameJson, myRole, updatedAt, expireAt, 0);
+    }
+}

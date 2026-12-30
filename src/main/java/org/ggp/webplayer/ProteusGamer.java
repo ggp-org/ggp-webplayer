@@ -148,7 +148,10 @@ public final class ProteusGamer extends StateMachineGamer {
 
     private long computeDeadline(long startMs, long timeoutMs) {
         long remaining = timeoutMs - startMs;
-        long safetyMargin = remaining <= 2000L ? Math.max(150L, remaining / 4L) : 1000L;
+        if (remaining <= 200L) {
+            return startMs;
+        }
+        long safetyMargin = remaining <= 2400L ? Math.max(200L, remaining / 4L) : 1200L;
         long protocolDeadline = timeoutMs - safetyMargin;
         long budgetDeadline = startMs + maxThinkTimeMs;
         return Math.min(protocolDeadline, budgetDeadline);
@@ -598,7 +601,7 @@ public final class ProteusGamer extends StateMachineGamer {
         double noveltyBonus = 0.0;
 
         while (!sm.isTerminal(curr) && depth < MAX_ROLLOUT_DEPTH) {
-            if ((depth & 7) == 7 && System.currentTimeMillis() >= deadlineMs) {
+            if (System.currentTimeMillis() >= deadlineMs) {
                 break;
             }
             if (depth >= EPT_FIXED_DEPTH && learner.isConfident(0)) {
@@ -735,7 +738,14 @@ public final class ProteusGamer extends StateMachineGamer {
         List<Map<Move, Move>> lgrf = memory.getOrInitLgrf(2);
         Move killerReply1 = null;
         Move killerReply2 = null;
-        for (Move myMove : nonTerminalCandidates) {
+        for (int candIdx = 0; candIdx < nonTerminalCandidates.size(); candIdx++) {
+            Move myMove = nonTerminalCandidates.get(candIdx);
+            if (System.currentTimeMillis() >= deadlineMs) {
+                for (int j = candIdx; j < nonTerminalCandidates.size(); j++) {
+                    safeMoves.add(nonTerminalCandidates.get(j));
+                }
+                break;
+            }
             MachineState s1 = onePlyStates.get(myMove);
             if (System.currentTimeMillis() >= sieveDeadline && !safeMoves.isEmpty()) {
                 safeMoves.add(myMove);
@@ -779,7 +789,8 @@ public final class ProteusGamer extends StateMachineGamer {
             int worstForcedGoal = 100;
 
             for (Move oppReply : orderedOppReplies) {
-                if (System.currentTimeMillis() >= sieveDeadline && !safeMoves.isEmpty()) {
+                long innerNow = System.currentTimeMillis();
+                if (innerNow >= deadlineMs || (innerNow >= sieveDeadline && !safeMoves.isEmpty())) {
                     allTerminal = false;
                     break;
                 }
@@ -941,6 +952,9 @@ public final class ProteusGamer extends StateMachineGamer {
 
                 // Descend further in tree using GRAVE + Implicit Minimax + Solver pruning.
                 while (!curr.terminal && !curr.solved) {
+                    if (System.currentTimeMillis() >= deadlineMs) {
+                        break;
+                    }
                     if (curr.visits >= ProteusMatchMemory.GRAVE_REF && curr.amafByRole != null) {
                         refNode = curr;
                     }
@@ -1253,6 +1267,9 @@ public final class ProteusGamer extends StateMachineGamer {
             MachineState rolloutStart = null;
 
             while (!curr.terminal) {
+                if (System.currentTimeMillis() >= deadlineMs) {
+                    break;
+                }
                 if (curr.visits >= ProteusMatchMemory.GRAVE_REF && curr.amafByRole != null) {
                     refNode = curr;
                 }
@@ -1575,6 +1592,9 @@ public final class ProteusGamer extends StateMachineGamer {
         Move bestMove = activeMoves.get(0);
 
         for (Move m : activeMoves) {
+            if (System.currentTimeMillis() >= deadlineMs) {
+                return Double.NaN;
+            }
             List<Move> joint = maximizing
                 ? makeTwoPlayerJoint(myRoleIdx, m, passiveMove)
                 : makeTwoPlayerJoint(myRoleIdx, passiveMove, m);
@@ -1984,7 +2004,7 @@ public final class ProteusGamer extends StateMachineGamer {
         Move lastNonNoop = initialPrevOppMove;
 
         while (!sm.isTerminal(curr) && depth < MAX_ROLLOUT_DEPTH) {
-            if ((depth & 7) == 7 && System.currentTimeMillis() >= deadlineMs) {
+            if (System.currentTimeMillis() >= deadlineMs) {
                 break;
             }
             if (allowEpt && depth >= EPT_FIXED_DEPTH) {
@@ -2052,7 +2072,7 @@ public final class ProteusGamer extends StateMachineGamer {
         Move lastMove = null;
 
         while (!sm.isTerminal(curr) && depth < MAX_ROLLOUT_DEPTH) {
-            if ((depth & 7) == 7 && System.currentTimeMillis() >= deadlineMs) {
+            if (System.currentTimeMillis() >= deadlineMs) {
                 break;
             }
             if (allowEpt && depth >= EPT_FIXED_DEPTH) {

@@ -2,22 +2,41 @@ package org.ggp.webplayer;
 
 import external.JSON.JSONException;
 import external.JSON.JSONObject;
+import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryPoolMXBean;
+import java.lang.management.MemoryType;
+import java.lang.management.MemoryUsage;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import org.ggp.base.player.event.PlayerTimeEvent;
 import org.ggp.base.player.gamer.statemachine.StateMachineGamer;
 import org.ggp.base.player.gamer.statemachine.sample.SampleSearchLightGamer;
 import org.ggp.base.player.request.factory.RequestFactory;
 import org.ggp.base.player.request.grammar.AbortRequest;
+import org.ggp.base.player.request.grammar.PlayRequest;
 import org.ggp.base.player.request.grammar.Request;
 import org.ggp.base.player.request.grammar.StartRequest;
 import org.ggp.base.player.request.grammar.StopRequest;
 import org.ggp.base.util.game.Game;
+import org.ggp.base.util.gdl.factory.GdlFactory;
 import org.ggp.base.util.gdl.grammar.GdlPool;
+import org.ggp.base.util.gdl.grammar.GdlTerm;
 import org.ggp.base.util.match.Match;
+import org.ggp.base.util.statemachine.MachineState;
+import org.ggp.base.util.statemachine.Move;
+import org.ggp.base.util.statemachine.Role;
+import org.ggp.base.util.statemachine.StateMachine;
+import org.ggp.base.util.symbol.factory.SymbolFactory;
+import org.ggp.base.util.symbol.grammar.Symbol;
+import org.ggp.base.util.symbol.grammar.SymbolAtom;
+import org.ggp.base.util.symbol.grammar.SymbolList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -39,8 +58,12 @@ public final class WebPlayerService {
     private static final String DEFAULT_HOST = "player.ggp.org";
     private static final int MAX_CACHED_GAMES = 2;
     private static final int MAX_CACHED_MATCH_MEMORIES = 3;
-    private static final double HEAP_RECLAIM_THRESHOLD = 0.65;
-    private static final double TERMINAL_HEAP_RECLAIM_THRESHOLD = 0.50;
+    private static final double OLD_GEN_RECLAIM_THRESHOLD = 0.78;
+    private static final double TERMINAL_OLD_GEN_RECLAIM_THRESHOLD = 0.60;
+    private static final double FALLBACK_HEAP_RECLAIM_THRESHOLD = 0.85;
+    private static final long RECLAIM_COOLDOWN_MS = 30_000L;
+    private static final long OUT_OF_ORDER_POLL_INTERVAL_MS = 100L;
+    private static final long MAX_OUT_OF_ORDER_WAIT_MS = 1_200L;
 
     private final MatchStore store;
     private final int maxPlayClockSeconds;
@@ -53,6 +76,7 @@ public final class WebPlayerService {
     private final ProteusGameProfile.Cache proteusProfileCache;
     private final ProteusMatchMemory.Cache proteusMatchCache;
     private final ReentrantReadWriteLock gdlPoolLock = new ReentrantReadWriteLock();
+    private final AtomicLong lastReclaimAtMs = new AtomicLong(0L);
 
     public WebPlayerService(MatchStore store, int maxPlayClockSeconds, Duration matchTtl) {
         this(
@@ -118,6 +142,7 @@ public final class WebPlayerService {
     }
 
     public String handleMessage(String rawHost, String rawMessage) {
+        long requestReceivedAtMs = System.currentTimeMillis();
         String host = normalizeHost(rawHost);
         String message = rawMessage == null ? "" : rawMessage.trim();
         if (message.isEmpty()) {
@@ -146,7 +171,7 @@ public final class WebPlayerService {
             String rawMatchId = request.getMatchId();
             if (rawMatchId == null || rawMatchId.isBlank()) {
                 // INFO (and other matchless requests) require zero Datastore access.
-                return request.process(System.currentTimeMillis());
+                return request.process(requestReceivedAtMs);
             }
 
             String storeKey = host + "::" + rawMatchId;
@@ -158,51 +183,51 @@ public final class WebPlayerService {
 
             Optional<OngoingMatchRecord> existingOpt = store.load(storeKey);
             if (existingOpt.isPresent()) {
-                OngoingMatchRecord existing = existingOpt.get();
-                Game game = Game.loadFromJSON(existing.gameJson());
-                String clampedMatchJson = clampPlayClockJson(existing.matchJson(), maxPlayClockSeconds);
-                Match match = new Match(clampedMatchJson, game, null);
-                gamer.setMatch(match);
-                gamer.setRoleName(GdlPool.getConstant(existing.myRole()));
-                gamer.resetStateFromMatch();
+                loadRecordIntoGamer(gamer, existingOpt.get());
             }
 
-            String out = request.process(System.currentTimeMillis());
-            Instant now = Instant.now();
-            Instant expireAt = now.plus(matchTtl);
-
-            if (existingOpt.isEmpty() && request instanceof StartRequest && gamer.getMatch() != null) {
-                Match startedMatch = gamer.getMatch();
-                String gameJson = startedMatch.getGame().serializeToJSON();
-                String clampedMatchJson = clampPlayClockJson(startedMatch.toJSON(), maxPlayClockSeconds);
-                Match clampedMatch = new Match(clampedMatchJson, startedMatch.getGame(), null);
-                gamer.setMatch(clampedMatch);
-
-                String role = gamer.getRoleName().getValue().toString();
-                store.save(new OngoingMatchRecord(storeKey, clampedMatch.toJSON(), gameJson, role, now, expireAt));
-                response = out;
-            } else if (gamer.getMatch() == null && isTerminalRequest) {
-                store.delete(storeKey);
-                if (useProteus) {
-                    proteusMatchCache.remove(storeKey);
-                } else if (useHybrid) {
-                    matchSearchCache.remove(storeKey);
-                }
-                response = out;
+            if (request instanceof PlayRequest && existingOpt.isPresent()) {
+                response = handlePlayRequest(gamer, storeKey, message, existingOpt.get(), requestReceivedAtMs);
             } else {
-                if (existingOpt.isPresent() && gamer.getMatch() != null) {
-                    OngoingMatchRecord existing = existingOpt.get();
-                    String clampedMatchJson = clampPlayClockJson(gamer.getMatch().toJSON(), maxPlayClockSeconds);
-                    store.save(new OngoingMatchRecord(
-                        storeKey,
-                        clampedMatchJson,
-                        existing.gameJson(),
-                        existing.myRole(),
-                        now,
-                        expireAt
-                    ));
+                String out = request.process(requestReceivedAtMs);
+                Instant now = Instant.now();
+                Instant expireAt = now.plus(matchTtl);
+
+                if (existingOpt.isEmpty() && request instanceof StartRequest && gamer.getMatch() != null) {
+                    Match startedMatch = gamer.getMatch();
+                    String gameJson = startedMatch.getGame().serializeToJSON();
+                    String clampedMatchJson = clampPlayClockJson(startedMatch.toJSON(), maxPlayClockSeconds);
+                    Match clampedMatch = new Match(clampedMatchJson, startedMatch.getGame(), null);
+                    gamer.setMatch(clampedMatch);
+
+                    String role = gamer.getRoleName().getValue().toString();
+                    store.save(new OngoingMatchRecord(storeKey, clampedMatch.toJSON(), gameJson, role, now, expireAt, 0));
+                    response = out;
+                } else if (gamer.getMatch() == null && isTerminalRequest) {
+                    store.delete(storeKey);
+                    if (useProteus) {
+                        proteusMatchCache.remove(storeKey);
+                    } else if (useHybrid) {
+                        matchSearchCache.remove(storeKey);
+                    }
+                    response = out;
+                } else {
+                    if (existingOpt.isPresent() && gamer.getMatch() != null) {
+                        OngoingMatchRecord existing = existingOpt.get();
+                        Match currentMatch = gamer.getMatch();
+                        String clampedMatchJson = clampPlayClockJson(currentMatch.toJSON(), maxPlayClockSeconds);
+                        store.saveIfStepAdvances(new OngoingMatchRecord(
+                            storeKey,
+                            clampedMatchJson,
+                            existing.gameJson(),
+                            existing.myRole(),
+                            now,
+                            expireAt,
+                            currentMatch.getMoveHistory().size()
+                        ));
+                    }
+                    response = out;
                 }
-                response = out;
             }
         } catch (OutOfMemoryError oom) {
             hitOom = true;
@@ -216,21 +241,160 @@ public final class WebPlayerService {
             response = "ERROR: " + detail;
         } finally {
             gdlPoolLock.readLock().unlock();
-            double usedRatio = currentHeapUsageRatio();
+            HeapPressure pressure = currentRetainedHeapRatio();
+            double threshold = pressure.hasOldGen() ? OLD_GEN_RECLAIM_THRESHOLD : FALLBACK_HEAP_RECLAIM_THRESHOLD;
+            long nowMs = System.currentTimeMillis();
+            boolean cooldownElapsed = (nowMs - lastReclaimAtMs.get()) >= RECLAIM_COOLDOWN_MS;
             if (hitOom
-                || (isTerminalRequest && usedRatio >= TERMINAL_HEAP_RECLAIM_THRESHOLD)
-                || usedRatio >= HEAP_RECLAIM_THRESHOLD) {
-                reclaimCachesAndGdlPool(hitOom, usedRatio);
+                || (isTerminalRequest && pressure.ratio() >= TERMINAL_OLD_GEN_RECLAIM_THRESHOLD)
+                || (pressure.ratio() >= threshold && cooldownElapsed)) {
+                reclaimCachesAndGdlPool(hitOom, pressure.ratio(), pressure.poolName());
             }
         }
         return response;
     }
 
-    void reclaimCachesAndGdlPool(boolean forceWait) {
-        reclaimCachesAndGdlPool(forceWait, currentHeapUsageRatio());
+    private String handlePlayRequest(
+        StateMachineGamer gamer,
+        String storeKey,
+        String message,
+        OngoingMatchRecord initialRecord,
+        long requestReceivedAtMs
+    ) throws Exception {
+        OngoingMatchRecord activeRecord = initialRecord;
+        int loadedStep = activeRecord.stepCount();
+        long deadlineMs = requestReceivedAtMs + gamer.getMatch().getPlayClock() * 1000L;
+
+        List<GdlTerm> incomingMoves = parsePlayMoves(message);
+        if (incomingMoves != null) {
+            boolean legal = areMovesLegal(gamer.getStateMachine(), gamer.getCurrentState(), incomingMoves);
+            boolean advancedWhileWaiting = false;
+
+            if (!legal) {
+                long waitBudgetMs = Math.min(
+                    MAX_OUT_OF_ORDER_WAIT_MS,
+                    Math.max(0L, deadlineMs - 1_200L - System.currentTimeMillis())
+                );
+                long waitUntil = System.currentTimeMillis() + waitBudgetMs;
+                while (!legal && System.currentTimeMillis() < waitUntil) {
+                    try {
+                        Thread.sleep(OUT_OF_ORDER_POLL_INTERVAL_MS);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                    Optional<OngoingMatchRecord> reloadedOpt = store.load(storeKey);
+                    if (reloadedOpt.isEmpty()) {
+                        break;
+                    }
+                    OngoingMatchRecord reloaded = reloadedOpt.get();
+                    if (reloaded.stepCount() > loadedStep) {
+                        activeRecord = reloaded;
+                        loadedStep = reloaded.stepCount();
+                        advancedWhileWaiting = true;
+                        loadRecordIntoGamer(gamer, activeRecord);
+                        legal = areMovesLegal(gamer.getStateMachine(), gamer.getCurrentState(), incomingMoves);
+                    }
+                }
+            }
+
+            if (legal) {
+                StateMachine sm = gamer.getStateMachine();
+                List<Move> moveList = new ArrayList<>(incomingMoves.size());
+                for (GdlTerm term : incomingMoves) {
+                    moveList.add(sm.getMoveFromTerm(term));
+                }
+                MachineState nextState = sm.getNextState(gamer.getCurrentState(), moveList);
+                Match match = gamer.getMatch();
+                match.appendMoves(incomingMoves);
+                match.appendState(nextState.getContents());
+
+                Instant now = Instant.now();
+                String updatedMatchJson = clampPlayClockJson(match.toJSON(), maxPlayClockSeconds);
+                OngoingMatchRecord updated = new OngoingMatchRecord(
+                    storeKey,
+                    updatedMatchJson,
+                    activeRecord.gameJson(),
+                    activeRecord.myRole(),
+                    now,
+                    now.plus(matchTtl),
+                    match.getMoveHistory().size()
+                );
+                store.saveIfStepAdvances(updated);
+                gamer.resetStateFromMatch();
+            } else {
+                LOG.warn(
+                    "PLAY moves for {} were not legal in stored state at step {} (advancedWhileWaiting={}); skipping state mutation to avoid desync.",
+                    storeKey,
+                    loadedStep,
+                    advancedWhileWaiting
+                );
+            }
+        }
+
+        try {
+            gamer.getStateMachine().doPerMoveWork();
+            gamer.notifyObservers(new PlayerTimeEvent(gamer.getMatch().getPlayClock() * 1000L));
+            Move selected = gamer.stateMachineSelectMove(deadlineMs);
+            return selected.getContents().toString();
+        } catch (Exception e) {
+            LOG.warn("Move selection failed for {}: {}", storeKey, e.getMessage());
+            return "nil";
+        }
     }
 
-    private void reclaimCachesAndGdlPool(boolean forceWait, double usedRatioBefore) {
+    private void loadRecordIntoGamer(StateMachineGamer gamer, OngoingMatchRecord record) throws Exception {
+        Game game = Game.loadFromJSON(record.gameJson());
+        String clampedMatchJson = clampPlayClockJson(record.matchJson(), maxPlayClockSeconds);
+        Match match = new Match(clampedMatchJson, game, null);
+        gamer.setMatch(match);
+        gamer.setRoleName(GdlPool.getConstant(record.myRole()));
+        gamer.resetStateFromMatch();
+    }
+
+    private static boolean areMovesLegal(StateMachine sm, MachineState state, List<GdlTerm> rawMoves) {
+        try {
+            List<Role> roles = sm.getRoles();
+            if (rawMoves.size() != roles.size()) {
+                return false;
+            }
+            for (int r = 0; r < roles.size(); r++) {
+                Move move = sm.getMoveFromTerm(rawMoves.get(r));
+                if (!sm.getLegalMoves(state, roles.get(r)).contains(move)) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static List<GdlTerm> parsePlayMoves(String message) throws Exception {
+        Symbol parsed = SymbolFactory.create(message);
+        if (!(parsed instanceof SymbolList list) || list.size() != 3) {
+            throw new IllegalArgumentException("Invalid PLAY request structure");
+        }
+        Symbol movesSym = list.get(2);
+        if (movesSym instanceof SymbolAtom) {
+            return null;
+        }
+        if (!(movesSym instanceof SymbolList movesList)) {
+            throw new IllegalArgumentException("Invalid PLAY moves list");
+        }
+        List<GdlTerm> terms = new ArrayList<>(movesList.size());
+        for (int i = 0; i < movesList.size(); i++) {
+            terms.add(GdlFactory.createTerm(movesList.get(i)));
+        }
+        return terms;
+    }
+
+    void reclaimCachesAndGdlPool(boolean forceWait) {
+        HeapPressure pressure = currentRetainedHeapRatio();
+        reclaimCachesAndGdlPool(forceWait, pressure.ratio(), pressure.poolName());
+    }
+
+    private void reclaimCachesAndGdlPool(boolean forceWait, double usedRatioBefore, String poolName) {
         boolean locked;
         if (forceWait) {
             gdlPoolLock.writeLock().lock();
@@ -247,9 +411,11 @@ public final class WebPlayerService {
             matchSearchCache.clear();
             proteusMatchCache.clear();
             GdlPool.drainPool();
+            lastReclaimAtMs.set(System.currentTimeMillis());
             LOG.info(
-                "Reclaimed WebPlayer caches and GdlPool (force={}, heapUsedPct={})",
+                "Reclaimed WebPlayer caches and GdlPool (force={}, pool={}, usedPct={})",
                 forceWait,
+                poolName,
                 Math.round(usedRatioBefore * 100.0)
             );
         } finally {
@@ -257,14 +423,38 @@ public final class WebPlayerService {
         }
     }
 
-    private static double currentHeapUsageRatio() {
+    private record HeapPressure(double ratio, boolean hasOldGen, String poolName) {}
+
+    private static HeapPressure currentRetainedHeapRatio() {
+        double maxOldRatio = -1.0;
+        String oldPoolName = "old";
+        for (MemoryPoolMXBean bean : ManagementFactory.getMemoryPoolMXBeans()) {
+            if (bean.getType() != MemoryType.HEAP) {
+                continue;
+            }
+            String lowerName = bean.getName().toLowerCase(Locale.ROOT);
+            if (!lowerName.contains("old") && !lowerName.contains("tenured")) {
+                continue;
+            }
+            MemoryUsage usage = bean.getUsage();
+            if (usage != null && usage.getMax() > 0L) {
+                double ratio = Math.max(0.0, Math.min(1.0, (double) usage.getUsed() / (double) usage.getMax()));
+                if (ratio > maxOldRatio) {
+                    maxOldRatio = ratio;
+                    oldPoolName = bean.getName();
+                }
+            }
+        }
+        if (maxOldRatio >= 0.0) {
+            return new HeapPressure(maxOldRatio, true, oldPoolName);
+        }
         Runtime rt = Runtime.getRuntime();
         long max = rt.maxMemory();
         if (max <= 0L) {
-            return 0.0;
+            return new HeapPressure(0.0, false, "heap");
         }
         long used = rt.totalMemory() - rt.freeMemory();
-        return Math.max(0.0, Math.min(1.0, (double) used / (double) max));
+        return new HeapPressure(Math.max(0.0, Math.min(1.0, (double) used / (double) max)), false, "heap");
     }
 
     static String clampPlayClockJson(String matchJson, int maxPlayClockSeconds) throws JSONException {
