@@ -199,6 +199,12 @@ final class MatchSearchMemory {
             }
         }
 
+        void clear() {
+            synchronized (lru) {
+                lru.clear();
+            }
+        }
+
         int size() {
             return lru.size();
         }

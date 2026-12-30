@@ -44,11 +44,11 @@ import org.ggp.webplayer.MatchSearchMemory.PlannedPath;
 public final class AdaptiveHybridGamer extends StateMachineGamer {
     public static final String GAMER_NAME = "AdaptiveHybrid";
 
-    private static final int MAX_MCTS_NODES = 4000;
+    private static final int MAX_MCTS_NODES = 1200;
     private static final int MAX_CHILDREN_PER_NODE = 128;
     private static final int MAX_ROLLOUT_DEPTH = 120;
-    private static final int MAX_BFS_STATES = 1200;
-    private static final int MAX_ALPHA_BETA_TT = 4096;
+    private static final int MAX_BFS_STATES = 600;
+    private static final int MAX_ALPHA_BETA_TT = 2048;
     private static final double UCB_C = 0.7;
     private static final double SP_VARIANCE_D = 0.05;
     private static final double MAST_EPSILON = 0.25;

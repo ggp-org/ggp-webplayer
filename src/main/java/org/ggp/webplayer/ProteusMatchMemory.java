@@ -27,10 +27,10 @@ import org.ggp.base.util.statemachine.exceptions.GoalDefinitionException;
  */
 final class ProteusMatchMemory {
     static final int GRAVE_REF = 15;
-    static final int MAX_PPA_ENTRIES_PER_ROLE = 512;
-    static final int MAX_LGRF_ENTRIES_PER_ROLE = 512;
-    static final int MAX_GROUND_FEATURES = 1536;
-    static final int MAX_QUANT_FEATURES = 384;
+    static final int MAX_PPA_ENTRIES_PER_ROLE = 256;
+    static final int MAX_LGRF_ENTRIES_PER_ROLE = 256;
+    static final int MAX_GROUND_FEATURES = 512;
+    static final int MAX_QUANT_FEATURES = 192;
 
     // =========================================================================
     // PPA / MAST & LGRF Playout Policy Stats
@@ -763,6 +763,12 @@ final class ProteusMatchMemory {
         void remove(String storeKey) {
             if (storeKey != null && !storeKey.isBlank()) {
                 lru.remove(storeKey);
+            }
+        }
+
+        void clear() {
+            synchronized (lru) {
+                lru.clear();
             }
         }
     }

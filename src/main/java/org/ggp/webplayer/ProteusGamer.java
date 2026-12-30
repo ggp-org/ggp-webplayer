@@ -53,11 +53,11 @@ import org.ggp.webplayer.ProteusMatchMemory.ProteusNode;
 public final class ProteusGamer extends StateMachineGamer {
     public static final String GAMER_NAME = "Proteus";
 
-    private static final int MAX_MCTS_NODES = 3500;
+    private static final int MAX_MCTS_NODES = 1200;
     private static final int MAX_CHILDREN_PER_NODE = 128;
     private static final int MAX_ROLLOUT_DEPTH = 100;
-    private static final int MAX_IW2_STATES = 1200;
-    private static final int MAX_ALPHA_BETA_TT = 4096;
+    private static final int MAX_IW2_STATES = 600;
+    private static final int MAX_ALPHA_BETA_TT = 2048;
     private static final int MAX_KILLER_DEPTH = 16;
     private static final int MAX_ROOT_HALVING_CANDIDATES = 24;
 

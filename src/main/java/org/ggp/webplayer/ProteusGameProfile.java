@@ -56,8 +56,8 @@ import org.ggp.base.util.statemachine.implementation.prover.ProverStateMachine;
  * </ol>
  */
 final class ProteusGameProfile {
-    static final int DEFAULT_MAX_CACHED_GAMES = 4;
-    static final int DEFAULT_MAX_CACHED_STATES = 2048;
+    static final int DEFAULT_MAX_CACHED_GAMES = 2;
+    static final int DEFAULT_MAX_CACHED_STATES = 512;
 
     private static final long VERIFY_BUDGET_MS = 100L;
     private static final Set<GdlConstant> GDL_KEYWORDS = Set.of(
@@ -1014,6 +1014,12 @@ final class ProteusGameProfile {
                 }
             } finally {
                 buildLocks.remove(key, lock);
+            }
+        }
+
+        void clear() {
+            synchronized (lru) {
+                lru.clear();
             }
         }
 

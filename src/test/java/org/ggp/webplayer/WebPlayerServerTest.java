@@ -236,6 +236,23 @@ class WebPlayerServerTest {
         assertTrue(WebPlayerConfig.parseHostSet("").isEmpty());
     }
 
+    @Test
+    void reclaimCachesAndGdlPoolKeepsSubsequentMatchesHealthy() {
+        WebPlayerService service = new WebPlayerService(store, 15, Duration.ofHours(24));
+        assertEquals("ready", service.handleMessage("2.player.ggp.org", "( START r1 hero " + MINIMAL_GAME + " 5 10 )"));
+        assertEquals("advance", service.handleMessage("2.player.ggp.org", "( PLAY r1 NIL )").trim());
+        service.reclaimCachesAndGdlPool(true);
+        // Active match continues cleanly from Datastore even after cache + GdlPool drain
+        assertEquals("done", service.handleMessage("2.player.ggp.org", "( STOP r1 ( advance ) )"));
+        assertFalse(store.records.containsKey("2.player.ggp.org::r1"));
+
+        // New Proteus match starts, plays, and finishes cleanly after reclaim
+        assertEquals("ready", service.handleMessage("3.player.ggp.org", "( START r2 hero " + MINIMAL_GAME + " 5 10 )"));
+        assertEquals("advance", service.handleMessage("3.player.ggp.org", "( PLAY r2 NIL )").trim());
+        assertEquals("done", service.handleMessage("3.player.ggp.org", "( STOP r2 ( advance ) )"));
+        assertFalse(store.records.containsKey("3.player.ggp.org::r2"));
+    }
+
     private String rawHttpGet(String path, String hostHeader) throws Exception {
         try (java.net.Socket socket = new java.net.Socket("127.0.0.1", app.port())) {
             String req = "GET " + path + " HTTP/1.1\r\nHost: " + hostHeader + "\r\nConnection: close\r\n\r\n";

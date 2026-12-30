@@ -28,7 +28,7 @@ import org.ggp.base.util.statemachine.implementation.prover.ProverStateMachine;
  * safely inside App Engine F1's {@code -Xmx240m} heap even under concurrent matches.
  */
 final class BoundedCachedStateMachine extends StateMachine {
-    static final int DEFAULT_MAX_CACHED_STATES = 2048;
+    static final int DEFAULT_MAX_CACHED_STATES = 512;
 
     private final ProverStateMachine backing;
     private final Map<MachineState, StateEntry> cache;
@@ -137,7 +137,7 @@ final class BoundedCachedStateMachine extends StateMachine {
             }
             MachineState computed = backing.getNextState(state, moves);
             // Guard against unbounded per-state fanout on huge simultaneous games.
-            if (entry.nextStates.size() < 256) {
+            if (entry.nextStates.size() < 64) {
                 entry.nextStates.put(List.copyOf(moves), computed);
             }
             return computed;
@@ -189,6 +189,12 @@ final class BoundedCachedStateMachine extends StateMachine {
                 }
             } finally {
                 buildLocks.remove(key, lock);
+            }
+        }
+
+        void clear() {
+            synchronized (lru) {
+                lru.clear();
             }
         }
 
