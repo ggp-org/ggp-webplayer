@@ -166,7 +166,13 @@ public final class WebPlayerService {
                 gamer = new SampleSearchLightGamer();
             }
 
-            Request request = new RequestFactory().create(gamer, message);
+            Optional<String> previewResult = tryHandlePreviewRequest(gamer, message, requestReceivedAtMs, maxStartClockSeconds());
+            if (previewResult.isPresent()) {
+                return previewResult.get();
+            }
+
+            String effectiveMessage = clampIncomingStartOrPreviewClock(message, maxStartClockSeconds());
+            Request request = new RequestFactory().create(gamer, effectiveMessage);
             isTerminalRequest = (request instanceof StopRequest || request instanceof AbortRequest);
             String rawMatchId = request.getMatchId();
             if (rawMatchId == null || rawMatchId.isBlank()) {
@@ -457,10 +463,75 @@ public final class WebPlayerService {
         return new HeapPressure(Math.max(0.0, Math.min(1.0, (double) used / (double) max)), false, "heap");
     }
 
+    int maxStartClockSeconds() {
+        return Math.min(Math.max(maxPlayClockSeconds * 2, 1), 45);
+    }
+
+    static Optional<String> tryHandlePreviewRequest(
+        StateMachineGamer gamer,
+        String message,
+        long requestReceivedAtMs,
+        int maxPreviewClockSeconds
+    ) {
+        if (message == null || message.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            Symbol parsed = SymbolFactory.create(message);
+            if (!(parsed instanceof SymbolList list) || list.size() != 3) {
+                return Optional.empty();
+            }
+            if (!"PREVIEW".equalsIgnoreCase(list.get(0).toString())) {
+                return Optional.empty();
+            }
+            int requestedClock = Integer.parseInt(list.get(2).toString());
+            int effectiveClock = Math.max(0, Math.min(requestedClock, maxPreviewClockSeconds));
+            String rulesExpr = list.get(1).toString();
+            Game game = Game.createEphemeralGame(rulesExpr);
+            long timeoutMs = requestReceivedAtMs + (effectiveClock * 1000L);
+            gamer.preview(game, timeoutMs);
+            return Optional.of("done");
+        } catch (Exception e) {
+            return Optional.empty();
+        }
+    }
+
+    static String clampIncomingStartOrPreviewClock(String message, int maxStartClockSeconds) {
+        if (message == null || message.isBlank() || maxStartClockSeconds <= 0) {
+            return message;
+        }
+        try {
+            Symbol parsed = SymbolFactory.create(message);
+            if (!(parsed instanceof SymbolList list) || list.size() < 3) {
+                return message;
+            }
+            String verb = list.get(0).toString();
+            if (list.size() == 6 && "START".equalsIgnoreCase(verb)) {
+                int startClock = Integer.parseInt(list.get(4).toString());
+                if (startClock > maxStartClockSeconds) {
+                    return "( " + verb + " " + list.get(1) + " " + list.get(2) + " " + list.get(3)
+                        + " " + maxStartClockSeconds + " " + list.get(5) + " )";
+                }
+            } else if (list.size() == 3 && "PREVIEW".equalsIgnoreCase(verb)) {
+                int previewClock = Integer.parseInt(list.get(2).toString());
+                if (previewClock > maxStartClockSeconds) {
+                    return "( " + verb + " " + list.get(1) + " " + maxStartClockSeconds + " )";
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall through so RequestFactory handles malformed messages normally.
+        }
+        return message;
+    }
+
     static String clampPlayClockJson(String matchJson, int maxPlayClockSeconds) throws JSONException {
         JSONObject obj = new JSONObject(matchJson);
         if (obj.has("playClock") && obj.getInt("playClock") > maxPlayClockSeconds) {
             obj.put("playClock", maxPlayClockSeconds);
+        }
+        int maxStart = Math.min(Math.max(maxPlayClockSeconds * 2, 1), 45);
+        if (obj.has("startClock") && obj.getInt("startClock") > maxStart) {
+            obj.put("startClock", maxStart);
         }
         return obj.toString();
     }

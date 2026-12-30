@@ -84,7 +84,7 @@ public final class WebPlayerServer {
         String body = ctx.body();
         String response = service.handleMessage(host, body);
         ctx.status(200)
-            .contentType("text/plain; charset=utf-8")
+            .contentType("text/acl; charset=utf-8")
             .result(response + "\n");
     }
 

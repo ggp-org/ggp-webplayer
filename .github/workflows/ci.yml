@@ -67,3 +67,6 @@ jobs:
 
       - name: Secret scan
         run: bash ggp-appengine/tools/check-secrets.sh ggp-webplayer
+
+      - name: Protocol & compatibility invariants
+        run: bash ggp-appengine/tools/check-invariants.sh --repo ggp-webplayer
