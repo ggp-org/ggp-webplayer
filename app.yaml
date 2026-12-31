@@ -1,10 +1,10 @@
 runtime: java21
 instance_class: F1
-entrypoint: java -Djava.awt.headless=true -Xmx176m -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=24m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -cp app.jar:libs/* org.ggp.webplayer.WebPlayerServer
+entrypoint: java -Djava.awt.headless=true -Xmx128m -XX:MaxMetaspaceSize=72m -XX:ReservedCodeCacheSize=16m -XX:CompressedClassSpaceSize=32m -XX:MaxDirectMemorySize=16m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -cp app.jar:libs/* org.ggp.webplayer.WebPlayerServer
 automatic_scaling:
   min_instances: 0
   max_instances: 4
-  max_concurrent_requests: 4
+  max_concurrent_requests: 2
 handlers:
   - url: /.*
     script: auto
