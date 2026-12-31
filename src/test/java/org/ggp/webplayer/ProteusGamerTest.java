@@ -182,6 +182,177 @@ class ProteusGamerTest {
         verifyJoinOptimizationEquivalence(CONNECT_FOUR, 3);
     }
 
+    // Embedded Pentago rulesheet preserving exact row/col/diag + globalIndex + ++ + cellHolds structure.
+    private static final String CROWDED_PENTAGO_RULES = """
+        (role red)
+        (role black)
+        (init (placeControl red))
+        (<= (legal ?player (place ?q ?x ?y)) (role ?player) (true (placeControl ?player)) (cellEmpty ?q ?x ?y))
+        (<= (legal ?player (rotate ?q ?dir)) (quadrant ?q) (direction ?dir) (role ?player) (true (rotateControl ?player)))
+        (<= (legal ?player noop) (role ?player) (not (true (placeControl ?player))) (not (true (rotateControl ?player))))
+        (<= (next (cellHolds ?q ?x ?y ?player)) (role ?player) (does ?player (place ?q ?x ?y)))
+        (<= (next (cellHolds ?q ?x ?y ?state)) (true (cellHolds ?q ?x ?y ?state)) (role ?player) (does ?player (place ?qAny ?xAny ?yAny)))
+        (<= (next (cellHolds ?q ?x2 ?y2 ?state)) (role ?player) (does ?player (rotate ?q ?dir)) (true (cellHolds ?q ?x1 ?y1 ?state)) (rotation ?dir ?x1 ?y1 ?x2 ?y2))
+        (<= (next (cellHolds ?q1 ?x ?y ?state)) (role ?player) (does ?player (rotate ?q2 ?dirAny)) (true (cellHolds ?q1 ?x ?y ?state)) (distinct ?q1 ?q2))
+        (<= (next (rotateControl red)) (true (placeControl red)))
+        (<= (next (placeControl red)) (true (rotateControl black)))
+        (<= (next (rotateControl black)) (true (placeControl black)))
+        (<= (next (placeControl black)) (true (rotateControl red)))
+        (<= terminal (line red))
+        (<= terminal (line black))
+        (<= terminal (not boardOpen))
+        (<= (goal red 100) (line red) (not (line black)))
+        (<= (goal red 50) (not (line red)) (not (line black)) (not boardOpen))
+        (<= (goal red 50) (line red) (line black))
+        (<= (goal red 0) (line black) (not (line red)))
+        (<= (goal red 0) (not (line red)) (not (line black)) boardOpen)
+        (<= (goal black 100) (line black) (not (line red)))
+        (<= (goal black 50) (not (line red)) (not (line black)) (not boardOpen))
+        (<= (goal black 50) (line red) (line black))
+        (<= (goal black 0) (line red) (not (line black)))
+        (<= (goal black 0) (not (line red)) (not (line black)) boardOpen)
+        (<= (line ?player) (row ?player))
+        (<= (line ?player) (col ?player))
+        (<= (line ?player) (diag ?player))
+        (<= (row ?player)
+            (role ?player)
+            (true (cellHolds ?q1 ?x1 ?y1 ?player)) (globalIndex ?q1 ?x1 ?y1 ?x1G ?yG) (++ ?x1G ?x2G)
+            (true (cellHolds ?q2 ?x2 ?y2 ?player)) (globalIndex ?q2 ?x2 ?y2 ?x2G ?yG) (++ ?x2G ?x3G)
+            (true (cellHolds ?q3 ?x3 ?y3 ?player)) (globalIndex ?q3 ?x3 ?y3 ?x3G ?yG) (++ ?x3G ?x4G)
+            (true (cellHolds ?q4 ?x4 ?y4 ?player)) (globalIndex ?q4 ?x4 ?y4 ?x4G ?yG) (++ ?x4G ?x5G)
+            (true (cellHolds ?q5 ?x5 ?y5 ?player)) (globalIndex ?q5 ?x5 ?y5 ?x5G ?yG))
+        (<= (col ?player)
+            (role ?player)
+            (true (cellHolds ?q1 ?x1 ?y1 ?player)) (globalIndex ?q1 ?x1 ?y1 ?xG ?y1G) (++ ?y1G ?y2G)
+            (true (cellHolds ?q2 ?x2 ?y2 ?player)) (globalIndex ?q2 ?x2 ?y2 ?xG ?y2G) (++ ?y2G ?y3G)
+            (true (cellHolds ?q3 ?x3 ?y3 ?player)) (globalIndex ?q3 ?x3 ?y3 ?xG ?y3G) (++ ?y3G ?y4G)
+            (true (cellHolds ?q4 ?x4 ?y4 ?player)) (globalIndex ?q4 ?x4 ?y4 ?xG ?y4G) (++ ?y4G ?y5G)
+            (true (cellHolds ?q5 ?x5 ?y5 ?player)) (globalIndex ?q5 ?x5 ?y5 ?xG ?y5G))
+        (<= (diag ?player)
+            (role ?player)
+            (true (cellHolds ?q1 ?x1 ?y1 ?player)) (globalIndex ?q1 ?x1 ?y1 ?x1G ?y1G) (++ ?x1G ?x2G) (++ ?y1G ?y2G)
+            (true (cellHolds ?q2 ?x2 ?y2 ?player)) (globalIndex ?q2 ?x2 ?y2 ?x2G ?y2G) (++ ?x2G ?x3G) (++ ?y2G ?y3G)
+            (true (cellHolds ?q3 ?x3 ?y3 ?player)) (globalIndex ?q3 ?x3 ?y3 ?x3G ?y3G) (++ ?x3G ?x4G) (++ ?y3G ?y4G)
+            (true (cellHolds ?q4 ?x4 ?y4 ?player)) (globalIndex ?q4 ?x4 ?y4 ?x4G ?y4G) (++ ?x4G ?x5G) (++ ?y4G ?y5G)
+            (true (cellHolds ?q5 ?x5 ?y5 ?player)) (globalIndex ?q5 ?x5 ?y5 ?x5G ?y5G))
+        (<= (diag ?player)
+            (role ?player)
+            (true (cellHolds ?q1 ?x1 ?y1 ?player)) (globalIndex ?q1 ?x1 ?y1 ?x1G ?y5G) (++ ?x1G ?x2G) (++ ?y4G ?y5G)
+            (true (cellHolds ?q2 ?x2 ?y2 ?player)) (globalIndex ?q2 ?x2 ?y2 ?x2G ?y4G) (++ ?x2G ?x3G) (++ ?y3G ?y4G)
+            (true (cellHolds ?q3 ?x3 ?y3 ?player)) (globalIndex ?q3 ?x3 ?y3 ?x3G ?y3G) (++ ?x3G ?x4G) (++ ?y2G ?y3G)
+            (true (cellHolds ?q4 ?x4 ?y4 ?player)) (globalIndex ?q4 ?x4 ?y4 ?x4G ?y2G) (++ ?x4G ?x5G) (++ ?y1G ?y2G)
+            (true (cellHolds ?q5 ?x5 ?y5 ?player)) (globalIndex ?q5 ?x5 ?y5 ?x5G ?y1G))
+        (<= (globalIndex 1 ?x ?y ?xG ?yG) (+ 3 ?x ?xG) (+ 3 ?y ?yG))
+        (<= (globalIndex 2 ?x ?y ?x ?yG) (index ?x) (+ 3 ?y ?yG))
+        (<= (globalIndex 3 ?x ?y ?x ?y) (index ?x) (index ?y))
+        (<= (globalIndex 4 ?x ?y ?xG ?y) (+ 3 ?x ?xG) (index ?y))
+        (<= (rotation clockwise ?x1 ?y1 ?x2 ?y2) (verticalFlip ?y1 ?x1 ?x2 ?y2))
+        (<= (rotation counterclockwise ?x1 ?y1 ?x2 ?y2) (horizontalFlip ?y1 ?x1 ?x2 ?y2))
+        (<= (horizontalFlip 1 ?y 3 ?y) (index ?y))
+        (<= (horizontalFlip 2 ?y 2 ?y) (index ?y))
+        (<= (horizontalFlip 3 ?y 1 ?y) (index ?y))
+        (<= (verticalFlip ?x 1 ?x 3) (index ?x))
+        (<= (verticalFlip ?x 2 ?x 2) (index ?x))
+        (<= (verticalFlip ?x 3 ?x 1) (index ?x))
+        (<= (cell ?q ?x ?y) (quadrant ?q) (index ?x) (index ?y))
+        (<= (cellEmpty ?q ?x ?y) (cell ?q ?x ?y) (not (true (cellHolds ?q ?x ?y red))) (not (true (cellHolds ?q ?x ?y black))))
+        (<= boardOpen (cellEmpty ?q ?x ?y))
+        (index 1) (index 2) (index 3)
+        (quadrant 1) (quadrant 2) (quadrant 3) (quadrant 4)
+        (direction clockwise) (direction counterclockwise)
+        (++ 1 2) (++ 2 3) (++ 3 4) (++ 4 5) (++ 5 6)
+        (+ 3 1 4) (+ 3 2 5) (+ 3 3 6)
+        """;
+
+    @Test
+    void joinOptimizerDoesNotCauseCartesianBlowupOnCrowdedPentagoAndCheckers() throws Exception {
+        Game pentagoGame = Game.createEphemeralGame(Game.preprocessRulesheet(CROWDED_PENTAGO_RULES));
+        ProverStateMachine rawSm = new ProverStateMachine();
+        rawSm.initialize(pentagoGame.getRules());
+        ProteusGameProfile profile = ProteusGameProfile.build(pentagoGame.getRules(), 512);
+        StateMachine optSm = profile.stateMachine();
+
+        // 24 pieces (12 red, 12 black) with no 5-in-a-row line — old optimizer exploded N^5 here.
+        MachineState crowded = makeState(
+            "(placeControl red)",
+            "(cellHolds 2 1 3 red)", "(cellHolds 2 2 3 red)", "(cellHolds 2 3 2 red)", "(cellHolds 2 2 1 red)",
+            "(cellHolds 1 1 2 red)", "(cellHolds 1 3 1 red)",
+            "(cellHolds 3 1 3 red)", "(cellHolds 3 3 3 red)", "(cellHolds 3 2 2 red)", "(cellHolds 3 3 1 red)",
+            "(cellHolds 4 1 2 red)", "(cellHolds 4 3 2 red)",
+            "(cellHolds 2 3 3 black)", "(cellHolds 2 1 2 black)", "(cellHolds 2 2 2 black)", "(cellHolds 2 3 1 black)",
+            "(cellHolds 1 3 3 black)", "(cellHolds 1 2 2 black)", "(cellHolds 1 1 1 black)",
+            "(cellHolds 3 1 2 black)", "(cellHolds 3 1 1 black)", "(cellHolds 3 2 1 black)",
+            "(cellHolds 4 1 3 black)", "(cellHolds 4 3 3 black)"
+        );
+        assertFalse(rawSm.isTerminal(crowded), "Fixture state should be non-terminal");
+
+        List<Role> roles = rawSm.getRoles();
+        long t0 = System.nanoTime();
+        boolean optTerminal = optSm.isTerminal(crowded);
+        Set<Move> rawRed = new HashSet<>(rawSm.getLegalMoves(crowded, roles.get(0)));
+        Set<Move> optRed = new HashSet<>(optSm.getLegalMoves(crowded, roles.get(0)));
+        Set<Move> rawBlack = new HashSet<>(rawSm.getLegalMoves(crowded, roles.get(1)));
+        Set<Move> optBlack = new HashSet<>(optSm.getLegalMoves(crowded, roles.get(1)));
+        List<Move> sampleJoint = List.of(rawSm.getLegalMoves(crowded, roles.get(0)).get(0), rawSm.getLegalMoves(crowded, roles.get(1)).get(0));
+        MachineState rawNext = rawSm.getNextState(crowded, sampleJoint);
+        MachineState optNext = optSm.getNextState(crowded, sampleJoint);
+        long evalMs = (System.nanoTime() - t0) / 1_000_000L;
+
+        assertFalse(optTerminal);
+        assertEquals(rawRed, optRed);
+        assertEquals(rawBlack, optBlack);
+        assertEquals(rawNext, optNext);
+        assertTrue(evalMs < 500L, "Expected crowded Pentago evaluation < 500ms, took " + evalMs + "ms");
+
+        // Also run ProteusGamer move selection from the crowded state and verify latency stays bounded.
+        Match match = new Match("pentago-crowded", -1, 5, 5, pentagoGame, null);
+        match.appendState(crowded.getContents());
+        ProteusGameProfile.Cache cache = new ProteusGameProfile.Cache(2, 512);
+        ProteusGamer gamer = new ProteusGamer(400L, cache, new ProteusMatchMemory());
+        gamer.setMatch(match);
+        gamer.setRoleName(GdlPool.getConstant("red"));
+        gamer.resetStateFromMatch();
+        long selectStart = System.nanoTime();
+        Move chosen = gamer.stateMachineSelectMove(System.currentTimeMillis() + 1500L);
+        long selectMs = (System.nanoTime() - selectStart) / 1_000_000L;
+        assertTrue(rawRed.contains(chosen), "Chosen move must be legal: " + chosen);
+        assertTrue(selectMs < 1500L, "Expected ProteusGamer crowded Pentago move < 1500ms, took " + selectMs + "ms");
+
+        // Checkers-style rule: multi-arg (true (cell ?x ?y b)) must never be hoisted before (pawnmove ...).
+        String checkersRules = """
+            (role red)
+            (role black)
+            (<= (legal ?player (move ?piece ?u ?v ?x ?y))
+                (true (control ?player))
+                (true (cell ?u ?v ?piece))
+                (piece_owner_type ?piece ?player pawn)
+                (pawnmove ?player ?u ?v ?x ?y)
+                (true (cell ?x ?y b)))
+            """;
+        Game checkers = Game.createEphemeralGame(Game.preprocessRulesheet(checkersRules));
+        List<org.ggp.base.util.gdl.grammar.Gdl> optRules = ProteusGameProfile.GdlJoinOptimizer.optimizeRules(checkers.getRules());
+        if (optRules != null) {
+            for (var gdl : optRules) {
+                if (gdl instanceof org.ggp.base.util.gdl.grammar.GdlRule r
+                    && r.getHead().getName().equals(GdlPool.LEGAL)) {
+                    int pawnMoveIdx = -1;
+                    int emptyCellIdx = -1;
+                    for (int i = 0; i < r.arity(); i++) {
+                        String lit = r.getBody().get(i).toString();
+                        if (lit.contains("pawnmove")) {
+                            pawnMoveIdx = i;
+                        }
+                        if (lit.contains("( cell ?x ?y b )") || lit.contains("(cell ?x ?y b)")) {
+                            emptyCellIdx = i;
+                        }
+                    }
+                    assertTrue(pawnMoveIdx >= 0 && emptyCellIdx > pawnMoveIdx,
+                        "Expected (true (cell ?x ?y b)) to stay after (pawnmove ...), got: " + r);
+                }
+            }
+        }
+    }
+
     private static void verifyJoinOptimizationEquivalence(String rulesheet, int plies) throws Exception {
         Game game = Game.createEphemeralGame(Game.preprocessRulesheet(rulesheet));
         ProverStateMachine rawSm = new ProverStateMachine();

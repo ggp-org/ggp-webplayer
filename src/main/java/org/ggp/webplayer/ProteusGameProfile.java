@@ -46,10 +46,12 @@ import org.ggp.base.util.statemachine.implementation.prover.ProverStateMachine;
  * <p>
  * Combines two PropNet-free accelerators computed once per ruleset and cached in a bounded LRU:
  * <ol>
- *   <li>{@link GdlJoinOptimizer}: Reorders body literals inside non-recursive GDL rules to bind
- *       selective fluents/actions first while keeping every {@code distinct} and {@code not}
- *       strictly after all of its variables appear in preceding positive body literals. Verified
- *       semantically on {@code initialState} against an unmodified {@link ProverStateMachine}.</li>
+ *   <li>{@link GdlJoinOptimizer}: Safe guard-hoisting ({@code does} and ground/role-scoped
+ *       singleton {@code true}) plus eager bound filter pushdown ({@code distinct} and
+ *       {@code not(true/does)}) that preserves the author's relative order for all other
+ *       positive literals and derived negations, verified for semantic equivalence and
+ *       non-regression speed on initial and populated rollout states against an unmodified
+ *       {@link ProverStateMachine}.</li>
  *   <li>{@link StaticGoalAnalyzer}: Expands non-recursive {@code goal} rules up to 2 hops so
  *       {@link ProteusGamer} can evaluate partial goal completion in microseconds with zero
  *       prover calls.</li>
@@ -117,6 +119,9 @@ final class ProteusGameProfile {
     private record OptimizationResult(ProverStateMachine prover, boolean optimized) {}
 
     static final class GdlJoinOptimizer {
+        private static final int MAX_VERIFY_STATES = 6;
+        private static final long MAX_SAMPLE_MS = 30L;
+
         private GdlJoinOptimizer() {}
 
         static OptimizationResult buildVerifiedProver(List<Gdl> rawDescription) {
@@ -137,11 +142,11 @@ final class ProteusGameProfile {
             try {
                 ProverStateMachine optSm = new ProverStateMachine();
                 optSm.initialize(optimized);
-                if (verifyInitialEquivalence(rawSm, optSm, verifyStart + VERIFY_BUDGET_MS)) {
+                if (verifyEquivalenceAndSpeed(rawSm, optSm, verifyStart + VERIFY_BUDGET_MS)) {
                     return new OptimizationResult(optSm, true);
                 }
             } catch (Exception ignored) {
-                // Fall back to unmodified prover on any verification issue.
+                // Fall back to unmodified prover on any verification or slowdown issue.
             }
             return new OptimizationResult(rawSm, false);
         }
@@ -150,20 +155,9 @@ final class ProteusGameProfile {
             List<Gdl> deOred = DeORer.run(rawDescription);
 
             Map<GdlConstant, Set<GdlConstant>> deps = new HashMap<>();
-            Map<GdlConstant, Integer> factCounts = new HashMap<>();
-            Set<GdlConstant> hasNonEmptyRule = new HashSet<>();
-
             for (Gdl gdl : deOred) {
-                if (gdl instanceof GdlSentence sentence) {
-                    GdlConstant name = sentence.getName();
-                    factCounts.merge(name, 1, Integer::sum);
-                } else if (gdl instanceof GdlRule rule) {
+                if (gdl instanceof GdlRule rule && rule.arity() > 0) {
                     GdlConstant headName = rule.getHead().getName();
-                    if (rule.arity() == 0) {
-                        factCounts.merge(headName, 1, Integer::sum);
-                        continue;
-                    }
-                    hasNonEmptyRule.add(headName);
                     Set<GdlConstant> headDeps = deps.computeIfAbsent(headName, k -> new HashSet<>());
                     for (GdlLiteral lit : rule.getBody()) {
                         collectSentenceNames(lit, headDeps);
@@ -172,18 +166,12 @@ final class ProteusGameProfile {
             }
 
             Set<GdlConstant> recursive = findRecursivePredicates(deps);
-            Set<GdlConstant> staticPredicates = new HashSet<>();
-            for (GdlConstant pred : factCounts.keySet()) {
-                if (!hasNonEmptyRule.contains(pred) && !GDL_KEYWORDS.contains(pred)) {
-                    staticPredicates.add(pred);
-                }
-            }
 
             boolean changed = false;
             List<Gdl> result = new ArrayList<>(deOred.size());
             for (Gdl gdl : deOred) {
                 if (gdl instanceof GdlRule rule && rule.arity() >= 2 && !recursive.contains(rule.getHead().getName())) {
-                    GdlRule reordered = reorderRuleBody(rule, staticPredicates, factCounts);
+                    GdlRule reordered = reorderRuleBody(rule);
                     if (reordered != rule) {
                         changed = true;
                     }
@@ -195,23 +183,37 @@ final class ProteusGameProfile {
             return changed ? result : null;
         }
 
-        private static GdlRule reorderRuleBody(
-            GdlRule rule,
-            Set<GdlConstant> staticPredicates,
-            Map<GdlConstant, Integer> factCounts
-        ) {
+        private static GdlRule reorderRuleBody(GdlRule rule) {
+            GdlConstant headName = rule.getHead().getName();
+            if (headName.equals(GdlPool.BASE) || headName.equals(GdlPool.INPUT)) {
+                return rule;
+            }
+
             List<GdlLiteral> originalBody = rule.getBody();
             List<GdlSentence> positives = new ArrayList<>();
-            List<GdlDistinct> distincts = new ArrayList<>();
-            List<GdlNot> nots = new ArrayList<>();
+            List<GdlDistinct> pendingDistincts = new ArrayList<>();
+            List<GdlNot> pendingCheapNots = new ArrayList<>();
+            Set<GdlVariable> roleVars = new HashSet<>();
+            if ((headName.equals(GdlPool.LEGAL) || headName.equals(GdlPool.GOAL))
+                && rule.getHead().arity() >= 1
+                && rule.getHead().get(0) instanceof GdlVariable rv) {
+                roleVars.add(rv);
+            }
 
             for (GdlLiteral lit : originalBody) {
                 if (lit instanceof GdlSentence s) {
                     positives.add(s);
+                    if (s.getName().equals(GdlPool.ROLE)
+                        && s.arity() == 1
+                        && s.get(0) instanceof GdlVariable rv) {
+                        roleVars.add(rv);
+                    }
                 } else if (lit instanceof GdlDistinct d) {
-                    distincts.add(d);
+                    pendingDistincts.add(d);
                 } else if (lit instanceof GdlNot n) {
-                    nots.add(n);
+                    if (isCheapNegation(n)) {
+                        pendingCheapNots.add(n);
+                    }
                 } else {
                     // Leave rules containing unexpected literals (e.g., GdlOr) untouched.
                     return rule;
@@ -229,49 +231,96 @@ final class ProteusGameProfile {
             for (GdlSentence s : positives) {
                 allPositiveVars.addAll(GdlUtils.getVariablesSet(s));
             }
-            for (GdlDistinct d : distincts) {
-                if (!allPositiveVars.containsAll(GdlUtils.getVariablesSet(d))) {
-                    return rule;
-                }
-            }
-            for (GdlNot n : nots) {
-                if (!allPositiveVars.containsAll(GdlUtils.getVariablesSet(n))) {
+            for (GdlLiteral lit : originalBody) {
+                if ((lit instanceof GdlDistinct || lit instanceof GdlNot)
+                    && !allPositiveVars.containsAll(GdlUtils.getVariablesSet(lit))) {
                     return rule;
                 }
             }
 
-            List<GdlSentence> remainingPos = new ArrayList<>(positives);
-            List<GdlDistinct> remainingDistincts = new ArrayList<>(distincts);
-            List<GdlNot> remainingNots = new ArrayList<>(nots);
+            // Partition literals while strictly preserving relative order within each bucket:
+            //   1. does(...) guards
+            //   2. ground or role-scoped singleton true(...) guards (never multi-arg board fluents)
+            //   3. remaining positive literals AND derived negations in exact author order
+            List<GdlSentence> doesLiterals = new ArrayList<>();
+            List<GdlSentence> guardTrueLiterals = new ArrayList<>();
+            List<GdlLiteral> remainingInOrder = new ArrayList<>();
+            for (GdlLiteral lit : originalBody) {
+                if (lit instanceof GdlSentence s) {
+                    if (s.getName().equals(GdlPool.DOES)) {
+                        doesLiterals.add(s);
+                    } else if (isSingletonGuardTrue(s, roleVars)) {
+                        guardTrueLiterals.add(s);
+                    } else {
+                        remainingInOrder.add(s);
+                    }
+                } else if (lit instanceof GdlNot n && !isCheapNegation(n)) {
+                    remainingInOrder.add(n);
+                }
+            }
+
             List<GdlLiteral> ordered = new ArrayList<>(originalBody.size());
             Set<GdlVariable> boundInBody = new HashSet<>();
 
-            while (!remainingPos.isEmpty()) {
-                int bestIdx = 0;
-                double bestScore = Double.POSITIVE_INFINITY;
-                for (int i = 0; i < remainingPos.size(); i++) {
-                    double score = estimateCost(remainingPos.get(i), boundInBody, staticPredicates, factCounts);
-                    if (score < bestScore) {
-                        bestScore = score;
-                        bestIdx = i;
+            for (GdlSentence s : doesLiterals) {
+                ordered.add(s);
+                boundInBody.addAll(GdlUtils.getVariablesSet(s));
+                flushBoundFilters(pendingDistincts, boundInBody, ordered);
+                flushBoundFilters(pendingCheapNots, boundInBody, ordered);
+            }
+            for (GdlSentence s : guardTrueLiterals) {
+                ordered.add(s);
+                boundInBody.addAll(GdlUtils.getVariablesSet(s));
+                flushBoundFilters(pendingDistincts, boundInBody, ordered);
+                flushBoundFilters(pendingCheapNots, boundInBody, ordered);
+            }
+            for (GdlLiteral lit : remainingInOrder) {
+                if (lit instanceof GdlSentence s) {
+                    ordered.add(s);
+                    boundInBody.addAll(GdlUtils.getVariablesSet(s));
+                    flushBoundFilters(pendingDistincts, boundInBody, ordered);
+                    flushBoundFilters(pendingCheapNots, boundInBody, ordered);
+                } else {
+                    if (!boundInBody.containsAll(GdlUtils.getVariablesSet(lit))) {
+                        return rule;
                     }
+                    ordered.add(lit);
                 }
-                GdlSentence chosen = remainingPos.remove(bestIdx);
-                ordered.add(chosen);
-                boundInBody.addAll(GdlUtils.getVariablesSet(chosen));
-
-                // Schedule distinct checks first, then negated literals, as soon as 100% bound.
-                flushBoundFilters(remainingDistincts, boundInBody, ordered);
-                flushBoundFilters(remainingNots, boundInBody, ordered);
             }
 
-            if (ordered.size() != originalBody.size()) {
+            if (!pendingDistincts.isEmpty() || !pendingCheapNots.isEmpty()) {
                 return rule;
             }
-            if (ordered.equals(originalBody)) {
+            if (ordered.size() != originalBody.size() || ordered.equals(originalBody)) {
                 return rule;
             }
             return GdlPool.getRule(rule.getHead(), ordered);
+        }
+
+        private static boolean isCheapNegation(GdlNot n) {
+            if (n.getBody() instanceof GdlSentence s) {
+                return s.getName().equals(GdlPool.TRUE) || s.getName().equals(GdlPool.DOES);
+            }
+            return false;
+        }
+
+        private static boolean isSingletonGuardTrue(GdlSentence s, Set<GdlVariable> roleVars) {
+            if (!s.getName().equals(GdlPool.TRUE) || s.arity() != 1) {
+                return false;
+            }
+            GdlTerm inner = s.get(0);
+            if (inner instanceof GdlConstant) {
+                return true;
+            }
+            if (inner instanceof GdlFunction fn) {
+                if (GdlUtils.getVariablesSet(fn).isEmpty()) {
+                    return true;
+                }
+                return fn.arity() == 1
+                    && fn.get(0) instanceof GdlVariable v
+                    && roleVars.contains(v);
+            }
+            return false;
         }
 
         private static <T extends GdlLiteral> void flushBoundFilters(
@@ -288,78 +337,6 @@ final class ProteusGameProfile {
                     i++;
                 }
             }
-        }
-
-        private static double estimateCost(
-            GdlSentence sentence,
-            Set<GdlVariable> boundInBody,
-            Set<GdlConstant> staticPredicates,
-            Map<GdlConstant, Integer> factCounts
-        ) {
-            GdlConstant name = sentence.getName();
-            int boundOrConst = countBoundOrConst(sentence, boundInBody);
-
-            if (name.equals(GdlPool.DOES)) {
-                return 1.0 - 0.3 * Math.min(3, boundOrConst);
-            }
-            if (name.equals(GdlPool.TRUE)) {
-                if (sentence.arity() >= 1) {
-                    GdlTerm inner = sentence.get(0);
-                    if (inner instanceof GdlConstant) {
-                        return 1.5;
-                    }
-                    if (inner instanceof GdlFunction fn) {
-                        int innerBoundOrConst = countBoundOrConst(fn, boundInBody);
-                        if (fn.arity() <= 1 || "control".equalsIgnoreCase(fn.getName().getValue())) {
-                            return 1.5 - 0.1 * innerBoundOrConst;
-                        }
-                        if (innerBoundOrConst > 0) {
-                            return 8.0 - 1.5 * Math.min(4, innerBoundOrConst);
-                        }
-                    }
-                }
-                return 20.0;
-            }
-            if (staticPredicates.contains(name) || name.equals(GdlPool.ROLE)) {
-                int count = factCounts.getOrDefault(name, 8);
-                if (boundOrConst > 0) {
-                    return 2.0 + 0.1 * Math.min(20, count);
-                }
-                return 60.0 + count;
-            }
-            if (boundOrConst > 0) {
-                return 25.0 - 1.0 * Math.min(4, boundOrConst);
-            }
-            return 60.0 + factCounts.getOrDefault(name, 10);
-        }
-
-        private static int countBoundOrConst(GdlSentence sentence, Set<GdlVariable> boundInBody) {
-            int count = 0;
-            for (GdlTerm t : sentence.getBody()) {
-                count += countBoundOrConstTerm(t, boundInBody);
-            }
-            return count;
-        }
-
-        private static int countBoundOrConst(GdlFunction fn, Set<GdlVariable> boundInBody) {
-            int count = 0;
-            for (GdlTerm t : fn.getBody()) {
-                count += countBoundOrConstTerm(t, boundInBody);
-            }
-            return count;
-        }
-
-        private static int countBoundOrConstTerm(GdlTerm term, Set<GdlVariable> boundInBody) {
-            if (term instanceof GdlConstant) {
-                return 1;
-            }
-            if (term instanceof GdlVariable v) {
-                return boundInBody.contains(v) ? 1 : 0;
-            }
-            if (term instanceof GdlFunction fn) {
-                return countBoundOrConst(fn, boundInBody);
-            }
-            return 0;
         }
 
         private static void collectSentenceNames(GdlLiteral literal, Set<GdlConstant> out) {
@@ -408,7 +385,7 @@ final class ProteusGameProfile {
             return recursive;
         }
 
-        private static boolean verifyInitialEquivalence(
+        private static boolean verifyEquivalenceAndSpeed(
             ProverStateMachine rawSm,
             ProverStateMachine optSm,
             long deadlineMs
@@ -425,30 +402,90 @@ final class ProteusGameProfile {
             if (!rawInit.equals(optInit)) {
                 return false;
             }
-            boolean rawTerm = rawSm.isTerminal(rawInit);
-            if (rawTerm != optSm.isTerminal(optInit)) {
-                return false;
+
+            // Deterministically roll forward up to MAX_VERIFY_STATES populated states.
+            long sampleDeadlineMs = Math.min(deadlineMs - 20L, System.currentTimeMillis() + MAX_SAMPLE_MS);
+            List<MachineState> states = new ArrayList<>(MAX_VERIFY_STATES);
+            List<List<Move>> joints = new ArrayList<>(MAX_VERIFY_STATES);
+            MachineState curr = rawInit;
+            for (int ply = 0; ply < MAX_VERIFY_STATES; ply++) {
+                states.add(curr);
+                if (rawSm.isTerminal(curr)) {
+                    joints.add(null);
+                    break;
+                }
+                List<Move> sampleJoint = new ArrayList<>(rawRoles.size());
+                boolean emptyMoves = false;
+                for (int rIdx = 0; rIdx < rawRoles.size(); rIdx++) {
+                    List<Move> rawMoves = rawSm.getLegalMoves(curr, rawRoles.get(rIdx));
+                    if (rawMoves.isEmpty()) {
+                        emptyMoves = true;
+                        break;
+                    }
+                    sampleJoint.add(rawMoves.get((ply * 7 + rIdx) % rawMoves.size()));
+                }
+                if (emptyMoves) {
+                    joints.add(null);
+                    break;
+                }
+                joints.add(sampleJoint);
+                if (ply + 1 >= MAX_VERIFY_STATES || System.currentTimeMillis() >= sampleDeadlineMs) {
+                    break;
+                }
+                curr = rawSm.getNextState(curr, sampleJoint);
             }
-            List<Move> sampleJoint = new ArrayList<>(rawRoles.size());
-            for (Role role : rawRoles) {
+
+            // Time raw prover across all sampled states and capture expected results.
+            List<Boolean> expectedTerm = new ArrayList<>(states.size());
+            List<List<Set<Move>>> expectedLegals = new ArrayList<>(states.size());
+            List<MachineState> expectedNext = new ArrayList<>(states.size());
+            long rawStartNs = System.nanoTime();
+            for (int i = 0; i < states.size(); i++) {
                 if (System.currentTimeMillis() >= deadlineMs) {
                     return false;
                 }
-                List<Move> rawMoves = rawSm.getLegalMoves(rawInit, role);
-                List<Move> optMoves = optSm.getLegalMoves(optInit, role);
-                if (rawMoves.size() != optMoves.size() || !Set.copyOf(rawMoves).equals(Set.copyOf(optMoves))) {
+                MachineState st = states.get(i);
+                boolean term = rawSm.isTerminal(st);
+                expectedTerm.add(term);
+                List<Set<Move>> roleSets = new ArrayList<>(rawRoles.size());
+                for (Role role : rawRoles) {
+                    roleSets.add(Set.copyOf(rawSm.getLegalMoves(st, role)));
+                }
+                expectedLegals.add(roleSets);
+                List<Move> joint = joints.get(i);
+                expectedNext.add((!term && joint != null) ? rawSm.getNextState(st, joint) : null);
+            }
+            long rawNanos = System.nanoTime() - rawStartNs;
+
+            // Time candidate prover over the exact same states and require exact equality + non-regression.
+            long optStartNs = System.nanoTime();
+            for (int i = 0; i < states.size(); i++) {
+                if (System.currentTimeMillis() >= deadlineMs) {
                     return false;
                 }
-                sampleJoint.add(rawMoves.get(0));
-            }
-            if (!rawTerm && System.currentTimeMillis() < deadlineMs) {
-                MachineState rawNext = rawSm.getNextState(rawInit, sampleJoint);
-                MachineState optNext = optSm.getNextState(optInit, sampleJoint);
-                if (!rawNext.equals(optNext)) {
+                MachineState st = states.get(i);
+                boolean optTerm = optSm.isTerminal(st);
+                if (optTerm != expectedTerm.get(i)) {
                     return false;
                 }
+                List<Set<Move>> expSets = expectedLegals.get(i);
+                for (int rIdx = 0; rIdx < rawRoles.size(); rIdx++) {
+                    Set<Move> optMoves = Set.copyOf(optSm.getLegalMoves(st, rawRoles.get(rIdx)));
+                    if (!optMoves.equals(expSets.get(rIdx))) {
+                        return false;
+                    }
+                }
+                MachineState expNext = expectedNext.get(i);
+                if (expNext != null) {
+                    MachineState optNext = optSm.getNextState(st, joints.get(i));
+                    if (!optNext.equals(expNext)) {
+                        return false;
+                    }
+                }
             }
-            return System.currentTimeMillis() <= deadlineMs;
+            long optNanos = System.nanoTime() - optStartNs;
+
+            return System.currentTimeMillis() <= deadlineMs && optNanos <= rawNanos;
         }
     }
 
