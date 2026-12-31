@@ -22,7 +22,7 @@ public record WebPlayerConfig(
     public static final int DEFAULT_PORT = 8080;
     public static final int DEFAULT_MAX_PLAY_CLOCK_SECONDS = 15;
     public static final int DEFAULT_MATCH_TTL_HOURS = 24;
-    public static final int DEFAULT_RATE_LIMIT_PER_MIN = 120;
+    public static final int DEFAULT_RATE_LIMIT_PER_MIN = 1200;
     public static final int DEFAULT_TRUSTED_PROXY_HOPS = 1;
     public static final long DEFAULT_MAX_BODY_BYTES = 2L * 1024L * 1024L;
     public static final Set<String> DEFAULT_HYBRID_HOSTS = Set.of("0.player.ggp.org", "2.player.ggp.org");

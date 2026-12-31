@@ -82,6 +82,8 @@ public final class DatastoreMatchStore implements MatchStore {
             if (tx.isActive()) {
                 tx.rollback();
             }
+            org.slf4j.LoggerFactory.getLogger(DatastoreMatchStore.class)
+                .warn("Failed to save advancing match state for {}: {}", record.key(), e.getMessage());
             return false;
         }
     }

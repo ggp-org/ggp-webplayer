@@ -238,13 +238,13 @@ public final class WebPlayerService {
         } catch (OutOfMemoryError oom) {
             hitOom = true;
             LOG.error("OutOfMemoryError servicing WebPlayer request for host {}; reclaiming caches and GdlPool.", host);
-            response = "ERROR: Out of memory";
+            response = fallbackProtocolResponse(rawMessage);
         } catch (Exception e) {
             String detail = (e.getMessage() == null || e.getMessage().isBlank())
                 ? e.getClass().getSimpleName()
                 : e.getMessage();
             LOG.warn("WebPlayer request failed for host {}: {}", host, detail);
-            response = "ERROR: " + detail;
+            response = fallbackProtocolResponse(rawMessage);
         } finally {
             gdlPoolLock.readLock().unlock();
             HeapPressure pressure = currentRetainedHeapRatio();
@@ -258,6 +258,21 @@ public final class WebPlayerService {
             }
         }
         return response;
+    }
+
+    private static String fallbackProtocolResponse(String rawRequest) {
+        if (rawRequest == null) {
+            return "nil";
+        }
+        String trimmed = rawRequest.trim().toLowerCase(java.util.Locale.ROOT);
+        if (trimmed.startsWith("(start ") || trimmed.startsWith("( start ")) {
+            return "busy";
+        }
+        if (trimmed.startsWith("(stop ") || trimmed.startsWith("( stop ")
+            || trimmed.startsWith("(abort ") || trimmed.startsWith("( abort ")) {
+            return "done";
+        }
+        return "nil";
     }
 
     private String handlePlayRequest(
