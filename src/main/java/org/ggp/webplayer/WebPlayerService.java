@@ -65,14 +65,14 @@ import org.slf4j.LoggerFactory;
 public final class WebPlayerService {
     private static final Logger LOG = LoggerFactory.getLogger(WebPlayerService.class);
     private static final String DEFAULT_HOST = "player.ggp.org";
-    private static final int MAX_CACHED_GAMES = 2;
-    private static final int MAX_PARSED_GAMES = 32;
-    private static final int MAX_CACHED_MATCH_MEMORIES = 3;
-    private static final int MAX_RETRY_MOVES_CACHED = 128;
-    private static final double OLD_GEN_RECLAIM_THRESHOLD = 0.78;
-    private static final double TERMINAL_OLD_GEN_RECLAIM_THRESHOLD = 0.60;
-    private static final double FALLBACK_HEAP_RECLAIM_THRESHOLD = 0.85;
-    private static final long RECLAIM_COOLDOWN_MS = 30_000L;
+    private static final int MAX_CACHED_GAMES = 1;
+    private static final int MAX_PARSED_GAMES = 4;
+    private static final int MAX_CACHED_MATCH_MEMORIES = 2;
+    private static final int MAX_RETRY_MOVES_CACHED = 32;
+    private static final double OLD_GEN_RECLAIM_THRESHOLD = 0.70;
+    private static final double TERMINAL_OLD_GEN_RECLAIM_THRESHOLD = 0.50;
+    private static final double FALLBACK_HEAP_RECLAIM_THRESHOLD = 0.78;
+    private static final long RECLAIM_COOLDOWN_MS = 20_000L;
     private static final long OUT_OF_ORDER_POLL_INTERVAL_MS = 100L;
     private static final long MAX_OUT_OF_ORDER_WAIT_MS = 1_200L;
 
@@ -141,7 +141,7 @@ public final class WebPlayerService {
         );
         this.matchSearchCache = new MatchSearchMemory.Cache(MAX_CACHED_MATCH_MEMORIES);
         this.proteusProfileCache = new ProteusGameProfile.Cache(
-            ProteusGameProfile.DEFAULT_MAX_CACHED_GAMES,
+            MAX_CACHED_GAMES,
             ProteusGameProfile.DEFAULT_MAX_CACHED_STATES
         );
         this.proteusMatchCache = new ProteusMatchMemory.Cache(MAX_CACHED_MATCH_MEMORIES);
