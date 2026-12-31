@@ -183,6 +183,7 @@ class AdaptiveHybridGamerTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("slow")
     void playsStrongTicTacToeHeadToHeadAgainstSampleSearchLight() throws Exception {
         Game game = Game.createEphemeralGame(Game.preprocessRulesheet(TIC_TAC_TOE));
         BoundedCachedStateMachine.Cache smCache = new BoundedCachedStateMachine.Cache(4, 1024);

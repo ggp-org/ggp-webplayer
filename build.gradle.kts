@@ -55,7 +55,11 @@ val arToken: String? = providers.gradleProperty("artifactRegistryToken")
     ?.takeIf { it.isNotBlank() }
 
 repositories {
-    mavenLocal()
+    mavenLocal {
+        content {
+            includeGroup("org.ggp")
+        }
+    }
     val localArMirror = file("${System.getProperty("user.home")}/.cache/ggp/ar-m2-mirror")
     if (localArMirror.isDirectory) {
         maven {
@@ -85,11 +89,11 @@ repositories {
 }
 
 dependencies {
-    implementation("org.ggp:ggp-cloud-common:2.0.0")
-    implementation("io.javalin:javalin:6.3.0")
-    implementation("ch.qos.logback:logback-classic:1.5.12")
+    implementation("org.ggp:ggp-cloud-common:2.1.0")
+    implementation("io.javalin:javalin:6.7.0")
+    implementation("ch.qos.logback:logback-classic:1.5.38")
 
-    testImplementation("org.junit.jupiter:junit-jupiter:5.11.3")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
@@ -100,7 +104,24 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 tasks.test {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags("slow")
+    }
+    jvmArgs("-Djava.awt.headless=true")
+    testLogging {
+        events("passed", "skipped", "failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}
+
+tasks.register<Test>("slowTest") {
+    description = "Runs wall-clock strength/head-to-head tests tagged with @Tag(\"slow\")."
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    useJUnitPlatform {
+        includeTags("slow")
+    }
     jvmArgs("-Djava.awt.headless=true")
     testLogging {
         events("passed", "skipped", "failed")

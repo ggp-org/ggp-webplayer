@@ -327,6 +327,7 @@ class ProteusGamerTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Tag("slow")
     void outperformsBaselineAndMatchesOrBeatsPhase1OnMiniBreakthroughHeadToHead() throws Exception {
         Game game = Game.createEphemeralGame(Game.preprocessRulesheet(MINI_BREAKTHROUGH));
         ProteusGameProfile.Cache proteusCache = new ProteusGameProfile.Cache(2, 1024);

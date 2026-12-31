@@ -17,7 +17,8 @@ public record WebPlayerConfig(
     long maxBodyBytes,
     Set<String> hybridHosts,
     Set<String> proteusHosts,
-    long maxThinkTimeMs
+    long maxThinkTimeMs,
+    Set<String> allowedHosts
 ) {
     public static final int DEFAULT_PORT = 8080;
     public static final int DEFAULT_MAX_PLAY_CLOCK_SECONDS = 15;
@@ -27,11 +28,46 @@ public record WebPlayerConfig(
     public static final long DEFAULT_MAX_BODY_BYTES = 2L * 1024L * 1024L;
     public static final Set<String> DEFAULT_HYBRID_HOSTS = Set.of("0.player.ggp.org", "2.player.ggp.org");
     public static final Set<String> DEFAULT_PROTEUS_HOSTS = Set.of("3.player.ggp.org");
+    public static final Set<String> DEFAULT_ALLOWED_HOSTS = Set.of(
+        "player.ggp.org",
+        "0.player.ggp.org",
+        "1.player.ggp.org",
+        "2.player.ggp.org",
+        "3.player.ggp.org",
+        "localhost",
+        "127.0.0.1"
+    );
     public static final long DEFAULT_MAX_THINK_TIME_MS = 2500L;
 
     public WebPlayerConfig {
         hybridHosts = hybridHosts == null ? Set.of() : Set.copyOf(hybridHosts);
         proteusHosts = proteusHosts == null ? Set.of() : Set.copyOf(proteusHosts);
+        if (allowedHosts == null || allowedHosts.isEmpty()) {
+            Set<String> defaults = new LinkedHashSet<>(DEFAULT_ALLOWED_HOSTS);
+            defaults.addAll(hybridHosts);
+            defaults.addAll(proteusHosts);
+            allowedHosts = Set.copyOf(defaults);
+        } else {
+            Set<String> merged = new LinkedHashSet<>(allowedHosts);
+            merged.addAll(hybridHosts);
+            merged.addAll(proteusHosts);
+            allowedHosts = Set.copyOf(merged);
+        }
+    }
+
+    public WebPlayerConfig(
+        int port,
+        int maxPlayClockSeconds,
+        Duration matchTtl,
+        int rateLimitPerMinute,
+        int trustedProxyHops,
+        long maxBodyBytes,
+        Set<String> hybridHosts,
+        Set<String> proteusHosts,
+        long maxThinkTimeMs
+    ) {
+        this(port, maxPlayClockSeconds, matchTtl, rateLimitPerMinute, trustedProxyHops, maxBodyBytes,
+            hybridHosts, proteusHosts, maxThinkTimeMs, Set.of());
     }
 
     public WebPlayerConfig(
@@ -96,6 +132,7 @@ public record WebPlayerConfig(
         long maxBodyBytes = parseLongEnv("GGP_MAX_BODY_BYTES", DEFAULT_MAX_BODY_BYTES, 1024L, 16L * 1024L * 1024L);
         Set<String> hybridHosts = parseHostSetEnv("GGP_HYBRID_HOSTS", DEFAULT_HYBRID_HOSTS);
         Set<String> proteusHosts = parseHostSetEnv("GGP_PROTEUS_HOSTS", DEFAULT_PROTEUS_HOSTS);
+        Set<String> allowedHosts = parseHostSetEnv("GGP_ALLOWED_HOSTS", DEFAULT_ALLOWED_HOSTS);
         long maxThinkTimeMs = parseLongEnv("GGP_MAX_THINK_MS", DEFAULT_MAX_THINK_TIME_MS, 250L, 15_000L);
         return new WebPlayerConfig(
             port,
@@ -106,7 +143,8 @@ public record WebPlayerConfig(
             maxBodyBytes,
             hybridHosts,
             proteusHosts,
-            maxThinkTimeMs
+            maxThinkTimeMs,
+            allowedHosts
         );
     }
 

@@ -440,6 +440,72 @@ class WebPlayerServerTest {
         assertFalse(game.getRules().isEmpty());
     }
 
+    @Test
+    void handlesPreviewAndClampsStartClock() {
+        WebPlayerService service = new WebPlayerService(store, 5, Duration.ofHours(24));
+        long t0 = System.nanoTime();
+        String previewResp = service.handleMessage("player.ggp.org", "( PREVIEW " + MINIMAL_GAME + " 999 )");
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+        assertEquals("done", previewResp);
+        assertTrue(elapsedMs < 15_000L);
+
+        String clamped = WebPlayerService.clampIncomingStartOrPreviewClock("( START m9 hero " + MINIMAL_GAME + " 999 5 )", 10);
+        assertTrue(clamped.contains(" 10 5 )"), "Expected clamped startClock=10, got: " + clamped);
+    }
+
+    @Test
+    void duplicateStartAndMissingRecordAndEmptyRequestReturnSpecTokens() {
+        WebPlayerService service = new WebPlayerService(store, 15, Duration.ofHours(24));
+        assertEquals("nil", service.handleMessage("player.ggp.org", "   "));
+        assertEquals("nil", service.handleMessage("player.ggp.org", "( PLAY unknown NIL )"));
+        assertEquals("done", service.handleMessage("player.ggp.org", "( STOP unknown ( noop ) )"));
+
+        assertEquals("ready", service.handleMessage("player.ggp.org", "( START dup1 hero " + MINIMAL_GAME + " 5 10 )"));
+        assertEquals("ready", service.handleMessage("player.ggp.org", "( START dup1 hero " + MINIMAL_GAME + " 5 10 )"));
+        assertEquals("busy", service.handleMessage("player.ggp.org", "( START dup1 villain " + MINIMAL_GAME + " 5 10 )"));
+        assertEquals("hero", store.records.get("player.ggp.org::dup1").myRole());
+
+        // Illegal/desynced PLAY moves return nil rather than playing from stale state
+        assertEquals("nil", service.handleMessage("player.ggp.org", "( PLAY dup1 ( bogus_illegal_move ) )"));
+    }
+
+    @Test
+    void postOmitsCorsAndNormalizesUnknownHostAndEnforces429() throws Exception {
+        HttpResponse<String> postResp = post("( INFO )");
+        assertEquals(200, postResp.statusCode());
+        assertTrue(postResp.headers().firstValue("Access-Control-Allow-Origin").isEmpty(),
+            "Protocol POST responses must not emit CORS headers");
+
+        String unknownHostInfo = rawHttpGet("/", "evil.example.org");
+        assertTrue(unknownHostInfo.contains("Host: player.ggp.org"),
+            "Unrecognized Host header should fall back to player.ggp.org, got: " + unknownHostInfo);
+
+        assertTrue(WebPlayerConfig.DEFAULT_RATE_LIMIT_PER_MIN >= 1000);
+        WebPlayerConfig tightCfg = new WebPlayerConfig(
+            0, 15, Duration.ofHours(24), 1, 1, 1024 * 1024,
+            WebPlayerConfig.DEFAULT_HYBRID_HOSTS, WebPlayerConfig.DEFAULT_PROTEUS_HOSTS, 500L
+        );
+        WebPlayerServer tightServer = new WebPlayerServer(tightCfg, new WebPlayerService(new CountingInMemoryStore(), 15, Duration.ofHours(24)));
+        Javalin tightApp = tightServer.createApp().start(0);
+        try {
+            String tightUrl = "http://127.0.0.1:" + tightApp.port() + "/";
+            HttpResponse<String> first = client.send(
+                HttpRequest.newBuilder(URI.create(tightUrl)).header("Content-Type", "text/plain")
+                    .POST(HttpRequest.BodyPublishers.ofString("( INFO )")).build(),
+                HttpResponse.BodyHandlers.ofString()
+            );
+            HttpResponse<String> second = client.send(
+                HttpRequest.newBuilder(URI.create(tightUrl)).header("Content-Type", "text/plain")
+                    .POST(HttpRequest.BodyPublishers.ofString("( INFO )")).build(),
+                HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, first.statusCode());
+            assertEquals(429, second.statusCode());
+        } finally {
+            tightApp.stop();
+        }
+    }
+
     private String rawHttpGet(String path, String hostHeader) throws Exception {
         try (java.net.Socket socket = new java.net.Socket("127.0.0.1", app.port())) {
             String req = "GET " + path + " HTTP/1.1\r\nHost: " + hostHeader + "\r\nConnection: close\r\n\r\n";

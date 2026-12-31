@@ -36,18 +36,18 @@ public final class WebPlayerServer {
         });
 
         app.options("/*", ctx -> {
-            applyDefaultHeaders(ctx);
+            applyCorsAndDefaultHeaders(ctx);
             ctx.status(204);
         });
 
         app.get("/health", ctx -> {
-            applyDefaultHeaders(ctx);
+            applyCorsAndDefaultHeaders(ctx);
             ctx.contentType("application/json; charset=utf-8")
                 .result("{\"status\":\"ok\",\"service\":\"ggp-webplayer\"}");
         });
 
         app.get("/robots.txt", ctx -> {
-            applyDefaultHeaders(ctx);
+            applyCorsAndDefaultHeaders(ctx);
             ctx.contentType("text/plain; charset=utf-8")
                 .result("User-agent: *\nDisallow: /\n");
         });
@@ -61,19 +61,19 @@ public final class WebPlayerServer {
         app.exception(Exception.class, (e, ctx) -> {
             LOG.error("Unhandled error on {}", ctx.path(), e);
             applyDefaultHeaders(ctx);
-            ctx.status(500).contentType("text/plain; charset=utf-8")
-                .result("ERROR: Internal server error\n");
+            ctx.status(500).contentType("text/acl; charset=utf-8")
+                .result("nil\n");
         });
 
         return app;
     }
 
     private void handleGetInfo(Context ctx) {
-        applyDefaultHeaders(ctx);
+        applyCorsAndDefaultHeaders(ctx);
         if (!checkRateLimit(ctx)) {
             return;
         }
-        String normalizedHost = WebPlayerService.normalizeHost(resolveHost(ctx));
+        String normalizedHost = resolveAllowedHost(ctx);
         String gamerName = service.gamerNameForHost(normalizedHost);
         ctx.status(200)
             .contentType("text/plain; charset=utf-8")
@@ -86,7 +86,7 @@ public final class WebPlayerServer {
         if (!checkRateLimit(ctx)) {
             return;
         }
-        String host = resolveHost(ctx);
+        String host = resolveAllowedHost(ctx);
         String body = ctx.body();
         String response = service.handleMessage(host, body);
         ctx.status(200)
@@ -94,12 +94,14 @@ public final class WebPlayerServer {
             .result(response + "\n");
     }
 
-    private static String resolveHost(Context ctx) {
+    private String resolveAllowedHost(Context ctx) {
         String hostHeader = ctx.header("Host");
-        if (hostHeader != null && !hostHeader.isBlank()) {
-            return hostHeader;
+        String raw = (hostHeader != null && !hostHeader.isBlank()) ? hostHeader : ctx.host();
+        String normalized = WebPlayerService.normalizeHost(raw);
+        if (config.allowedHosts().contains(normalized)) {
+            return normalized;
         }
-        return ctx.host();
+        return "player.ggp.org";
     }
 
     private boolean checkRateLimit(Context ctx) {
@@ -113,7 +115,7 @@ public final class WebPlayerServer {
         if (!decision.allowed()) {
             ctx.header("Retry-After", String.valueOf(decision.retryAfterSeconds()));
             ctx.status(429).contentType("text/plain; charset=utf-8")
-                .result("ERROR: Rate limit exceeded\n");
+                .result("busy\n");
             return false;
         }
         return true;
@@ -121,8 +123,12 @@ public final class WebPlayerServer {
 
     private static void applyDefaultHeaders(Context ctx) {
         applyHeaders(ctx, SecurityHeaders.apiDefaults());
-        applyHeaders(ctx, SecurityHeaders.publicCorsHeaders());
         ctx.header("X-Robots-Tag", "noindex, nofollow");
+    }
+
+    private static void applyCorsAndDefaultHeaders(Context ctx) {
+        applyDefaultHeaders(ctx);
+        applyHeaders(ctx, SecurityHeaders.publicReadOnlyCorsHeaders());
     }
 
     private static void applyHeaders(Context ctx, Map<String, String> headers) {

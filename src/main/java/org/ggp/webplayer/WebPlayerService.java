@@ -1,18 +1,27 @@
 package org.ggp.webplayer;
 
+import external.JSON.JSONArray;
 import external.JSON.JSONException;
 import external.JSON.JSONObject;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryPoolMXBean;
 import java.lang.management.MemoryType;
 import java.lang.management.MemoryUsage;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.ggp.base.player.event.PlayerTimeEvent;
@@ -57,13 +66,17 @@ public final class WebPlayerService {
     private static final Logger LOG = LoggerFactory.getLogger(WebPlayerService.class);
     private static final String DEFAULT_HOST = "player.ggp.org";
     private static final int MAX_CACHED_GAMES = 2;
+    private static final int MAX_PARSED_GAMES = 32;
     private static final int MAX_CACHED_MATCH_MEMORIES = 3;
+    private static final int MAX_RETRY_MOVES_CACHED = 128;
     private static final double OLD_GEN_RECLAIM_THRESHOLD = 0.78;
     private static final double TERMINAL_OLD_GEN_RECLAIM_THRESHOLD = 0.60;
     private static final double FALLBACK_HEAP_RECLAIM_THRESHOLD = 0.85;
     private static final long RECLAIM_COOLDOWN_MS = 30_000L;
     private static final long OUT_OF_ORDER_POLL_INTERVAL_MS = 100L;
     private static final long MAX_OUT_OF_ORDER_WAIT_MS = 1_200L;
+
+    private record CachedRetryMove(int stepCount, String move) {}
 
     private final MatchStore store;
     private final int maxPlayClockSeconds;
@@ -75,6 +88,15 @@ public final class WebPlayerService {
     private final MatchSearchMemory.Cache matchSearchCache;
     private final ProteusGameProfile.Cache proteusProfileCache;
     private final ProteusMatchMemory.Cache proteusMatchCache;
+    private final Map<String, Game> parsedGameCache = Collections.synchronizedMap(
+        new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Game> eldest) {
+                return size() > MAX_PARSED_GAMES;
+            }
+        }
+    );
+    private final ConcurrentHashMap<String, CachedRetryMove> retryMoveCache = new ConcurrentHashMap<>();
     private final ReentrantReadWriteLock gdlPoolLock = new ReentrantReadWriteLock();
     private final AtomicLong lastReclaimAtMs = new AtomicLong(0L);
 
@@ -146,7 +168,7 @@ public final class WebPlayerService {
         String host = normalizeHost(rawHost);
         String message = rawMessage == null ? "" : rawMessage.trim();
         if (message.isEmpty()) {
-            return "ERROR: Empty request";
+            return "nil";
         }
 
         boolean useProteus = proteusHosts.contains(host);
@@ -189,11 +211,27 @@ public final class WebPlayerService {
 
             Optional<OngoingMatchRecord> existingOpt = store.load(storeKey);
             if (existingOpt.isPresent()) {
+                if (request instanceof StartRequest) {
+                    OngoingMatchRecord existing = existingOpt.get();
+                    String requestedRole = extractStartRole(effectiveMessage);
+                    if (!requestedRole.isEmpty() && existing.myRole().equalsIgnoreCase(requestedRole) && existing.stepCount() == 0) {
+                        return "ready";
+                    }
+                    LOG.warn("Rejecting duplicate START for active match {} (storedRole={}, requestedRole={}, step={})",
+                        storeKey, existing.myRole(), requestedRole, existing.stepCount());
+                    return "busy";
+                }
                 loadRecordIntoGamer(gamer, existingOpt.get());
             }
 
             if (request instanceof PlayRequest && existingOpt.isPresent()) {
                 response = handlePlayRequest(gamer, storeKey, message, existingOpt.get(), requestReceivedAtMs);
+            } else if (request instanceof PlayRequest) {
+                // PLAY with no stored record: reply spec-compliant nil instead of mutating or returning ERROR.
+                return "nil";
+            } else if (isTerminalRequest && existingOpt.isEmpty()) {
+                retryMoveCache.remove(storeKey);
+                return "done";
             } else {
                 String out = request.process(requestReceivedAtMs);
                 Instant now = Instant.now();
@@ -207,10 +245,12 @@ public final class WebPlayerService {
                     gamer.setMatch(clampedMatch);
 
                     String role = gamer.getRoleName().getValue().toString();
-                    store.save(new OngoingMatchRecord(storeKey, clampedMatch.toJSON(), gameJson, role, now, expireAt, 0));
+                    String compactJson = compactMatchJsonForStorage(clampedMatch.toJSON(), maxPlayClockSeconds);
+                    store.save(new OngoingMatchRecord(storeKey, compactJson, gameJson, role, now, expireAt, 0));
                     response = out;
                 } else if (gamer.getMatch() == null && isTerminalRequest) {
                     store.delete(storeKey);
+                    retryMoveCache.remove(storeKey);
                     if (useProteus) {
                         proteusMatchCache.remove(storeKey);
                     } else if (useHybrid) {
@@ -221,15 +261,16 @@ public final class WebPlayerService {
                     if (existingOpt.isPresent() && gamer.getMatch() != null) {
                         OngoingMatchRecord existing = existingOpt.get();
                         Match currentMatch = gamer.getMatch();
-                        String clampedMatchJson = clampPlayClockJson(currentMatch.toJSON(), maxPlayClockSeconds);
+                        String compactJson = compactMatchJsonForStorage(currentMatch.toJSON(), maxPlayClockSeconds);
                         store.saveIfStepAdvances(new OngoingMatchRecord(
                             storeKey,
-                            clampedMatchJson,
+                            compactJson,
                             existing.gameJson(),
                             existing.myRole(),
                             now,
                             expireAt,
-                            currentMatch.getMoveHistory().size()
+                            currentMatch.getMoveHistory().size(),
+                            existing.lastChosenMove()
                         ));
                     }
                     response = out;
@@ -331,25 +372,41 @@ public final class WebPlayerService {
                 match.appendState(nextState.getContents());
 
                 Instant now = Instant.now();
-                String updatedMatchJson = clampPlayClockJson(match.toJSON(), maxPlayClockSeconds);
+                String compactJson = compactMatchJsonForStorage(match.toJSON(), maxPlayClockSeconds);
+                int newStep = match.getMoveHistory().size();
                 OngoingMatchRecord updated = new OngoingMatchRecord(
                     storeKey,
-                    updatedMatchJson,
+                    compactJson,
                     activeRecord.gameJson(),
                     activeRecord.myRole(),
                     now,
                     now.plus(matchTtl),
-                    match.getMoveHistory().size()
+                    newStep
                 );
                 store.saveIfStepAdvances(updated);
+                loadedStep = newStep;
+                activeRecord = updated;
                 gamer.resetStateFromMatch();
             } else {
-                LOG.warn(
-                    "PLAY moves for {} were not legal in stored state at step {} (advancedWhileWaiting={}); skipping state mutation to avoid desync.",
-                    storeKey,
-                    loadedStep,
-                    advancedWhileWaiting
-                );
+                // Distinguish a retry of the already-applied step from a genuinely desynced state.
+                if (isRetryOfLastAppliedStep(gamer.getMatch(), incomingMoves)) {
+                    CachedRetryMove cached = retryMoveCache.get(storeKey);
+                    if (cached != null && cached.stepCount() == loadedStep && !cached.move().isBlank()) {
+                        return cached.move();
+                    }
+                    if (activeRecord.lastChosenMove() != null && !activeRecord.lastChosenMove().isBlank()) {
+                        return activeRecord.lastChosenMove();
+                    }
+                    LOG.info("Retry detected for {} at step {} without cached move; recomputing from current state.", storeKey, loadedStep);
+                } else {
+                    LOG.warn(
+                        "PLAY moves for {} were not legal in stored state at step {} (advancedWhileWaiting={}); returning nil instead of moving from stale state.",
+                        storeKey,
+                        loadedStep,
+                        advancedWhileWaiting
+                    );
+                    return "nil";
+                }
             }
         }
 
@@ -357,20 +414,70 @@ public final class WebPlayerService {
             gamer.getStateMachine().doPerMoveWork();
             gamer.notifyObservers(new PlayerTimeEvent(gamer.getMatch().getPlayClock() * 1000L));
             Move selected = gamer.stateMachineSelectMove(deadlineMs);
-            return selected.getContents().toString();
+            String moveStr = selected.getContents().toString();
+            if (retryMoveCache.size() > MAX_RETRY_MOVES_CACHED) {
+                retryMoveCache.clear();
+            }
+            retryMoveCache.put(storeKey, new CachedRetryMove(loadedStep, moveStr));
+            return moveStr;
         } catch (Exception e) {
             LOG.warn("Move selection failed for {}: {}", storeKey, e.getMessage());
             return "nil";
         }
     }
 
+    private static boolean isRetryOfLastAppliedStep(Match match, List<GdlTerm> incomingMoves) {
+        if (match == null || incomingMoves == null) {
+            return false;
+        }
+        List<List<GdlTerm>> history = match.getMoveHistory();
+        if (history == null || history.isEmpty()) {
+            return false;
+        }
+        List<GdlTerm> last = history.get(history.size() - 1);
+        return last.equals(incomingMoves);
+    }
+
     private void loadRecordIntoGamer(StateMachineGamer gamer, OngoingMatchRecord record) throws Exception {
-        Game game = Game.loadFromJSON(record.gameJson());
+        Game game = loadCachedGame(record.gameJson());
         String clampedMatchJson = clampPlayClockJson(record.matchJson(), maxPlayClockSeconds);
         Match match = new Match(clampedMatchJson, game, null);
         gamer.setMatch(match);
         gamer.setRoleName(GdlPool.getConstant(record.myRole()));
         gamer.resetStateFromMatch();
+    }
+
+    private Game loadCachedGame(String gameJson) {
+        String key = sha256Hex(gameJson);
+        Game cached = parsedGameCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        Game loaded = Game.loadFromJSON(gameJson);
+        parsedGameCache.put(key, loaded);
+        return loaded;
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest((value == null ? "" : value).getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            return Integer.toHexString(value == null ? 0 : value.hashCode());
+        }
+    }
+
+    static String extractStartRole(String message) {
+        try {
+            Symbol parsed = SymbolFactory.create(message);
+            if (parsed instanceof SymbolList list && list.size() == 6 && "START".equalsIgnoreCase(list.get(0).toString())) {
+                return list.get(2).toString();
+            }
+        } catch (Exception ignored) {
+            // Fall through
+        }
+        return "";
     }
 
     private static boolean areMovesLegal(StateMachine sm, MachineState state, List<GdlTerm> rawMoves) {
@@ -431,6 +538,7 @@ public final class WebPlayerService {
             proteusProfileCache.clear();
             matchSearchCache.clear();
             proteusMatchCache.clear();
+            parsedGameCache.clear();
             GdlPool.drainPool();
             lastReclaimAtMs.set(System.currentTimeMillis());
             LOG.info(
@@ -547,6 +655,32 @@ public final class WebPlayerService {
         int maxStart = Math.min(Math.max(maxPlayClockSeconds * 2, 1), 45);
         if (obj.has("startClock") && obj.getInt("startClock") > maxStart) {
             obj.put("startClock", maxStart);
+        }
+        return obj.toString();
+    }
+
+    /**
+     * Compacts match JSON for Datastore storage by keeping only the most recent state
+     * (all {@code StateMachineGamer.resetStateFromMatch()} needs), retaining full {@code moves}
+     * history for {@code ProteusGamer.buildOpponentHistory()}, and clearing historical
+     * {@code stateTimes}/{@code errors} arrays so storage and per-turn parsing stay small.
+     */
+    static String compactMatchJsonForStorage(String matchJson, int maxPlayClockSeconds) throws JSONException {
+        JSONObject obj = new JSONObject(clampPlayClockJson(matchJson, maxPlayClockSeconds));
+        JSONArray states = obj.optJSONArray("states");
+        if (states != null && states.length() > 1) {
+            JSONArray latestOnly = new JSONArray();
+            latestOnly.put(states.get(states.length() - 1));
+            obj.put("states", latestOnly);
+        }
+        JSONArray stateTimes = obj.optJSONArray("stateTimes");
+        if (stateTimes != null && stateTimes.length() > 1) {
+            JSONArray latestTime = new JSONArray();
+            latestTime.put(stateTimes.get(stateTimes.length() - 1));
+            obj.put("stateTimes", latestTime);
+        }
+        if (obj.has("errors")) {
+            obj.put("errors", new JSONArray());
         }
         return obj.toString();
     }

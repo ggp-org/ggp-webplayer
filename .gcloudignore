@@ -1,11 +1,3 @@
-# Only upload the modernized Java 21 project files to Cloud Build
 .git
-.settings
-.classpath
-.project
-war/
-src/ggp/
-src/META-INF/
-src/log4j.properties
 build/
 .gradle/
